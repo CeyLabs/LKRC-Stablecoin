@@ -2,9 +2,17 @@
   "name": "lkrc-stablecoin",
   "version": "1.0.0",
   "description": "LKRC Stablecoin Token Contract",
-  "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "hardhat compile",
+    "test": "hardhat test",
+    "lint": "npm run lint:sol && npm run format:check && npm run typecheck",
+    "lint:sol": "solhint --max-warnings 0 \"contracts/**/*.sol\"",
+    "format": "prettier --write \"contracts/**/*.sol\" \"scripts/**/*.ts\" \"test/**/*.ts\" hardhat.config.ts",
+    "format:check": "prettier --check \"contracts/**/*.sol\" \"scripts/**/*.ts\" \"test/**/*.ts\" hardhat.config.ts",
+    "typecheck": "tsc --noEmit",
+    "deploy:base-sepolia": "hardhat run scripts/deploy.ts --network baseSepolia",
+    "upgrade:base-sepolia": "hardhat run scripts/upgrade.ts --network baseSepolia",
+    "deploy:local": "hardhat run scripts/deploy.ts"
   },
   "keywords": [
     "solidity",
@@ -16,6 +24,25 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@openzeppelin/contracts": "^5.0.0"
+    "@openzeppelin/contracts": "^5.6.1"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox-mocha-ethers": "^4.0.0",
+    "@openzeppelin/contracts-upgradeable": "^5.6.1",
+    "@openzeppelin/hardhat-upgrades": "^4.1.0",
+    "@types/chai": "^5.2.3",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^26.6.12",
+    "dotenv": "^18.0.10",
+    "hardhat": "^3.25.0",
+    "prettier": "^3.10.3",
+    "prettier-plugin-solidity": "^2.5.0",
+    "solhint": "^6.2.5",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.10.0"
   }
 }

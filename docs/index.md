@@ -1,5 +1,7 @@
 # LKRC Stablecoin Documentation
 
+> **Note:** LKRC is now an upgradeable UUPS proxy with separate minter, pauser, blacklister and upgrader roles. Pages in this folder that describe a single owner, a constructor or revert strings predate that change. The [README](../README.md) and [`contracts/LKRC.sol`](../contracts/LKRC.sol) are the source of truth.
+
 LKRC Stablecoin is an Ethereum-based ERC20 token that adds operational controls for compliant, enterprise-grade usage. This documentation set helps engineers, operators, and auditors understand how the contract is structured and how to manage it safely.
 
 ## Quick Start
@@ -191,7 +193,7 @@ docs/
 
 ### External Resources
 
-- **Contract Source**: See `LKRC.sol` in project root
+- **Contract Source**: See `contracts/LKRC.sol`
 - **OpenZeppelin Docs**: https://docs.openzeppelin.com/contracts/5.x/
 - **Ethereum Development**: https://ethereum.org/developers
 - **Hardhat Documentation**: https://hardhat.org/docs
