@@ -7,7 +7,7 @@
 // LKRC_ADMIN and LKRC_UPGRADER behind a multisig or timelock.
 import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
-import { isEphemeral, readDeployment, writeDeployment } from "./lib/deployments.js";
+import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
 
 async function main() {
   const connection = await hre.network.create();
