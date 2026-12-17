@@ -94,6 +94,7 @@ Create a throwaway wallet and fund it with Base Sepolia ETH from a Base Sepolia 
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `BASE_SEPOLIA_RPC_URL` | Yes | RPC endpoint. The public one works but is rate limited. |
+| `CHAIN_ID` | No | Chain id, which must match the RPC endpoint. Defaults to the id of the selected network (`84532` here). |
 | `DEPLOYER_PRIVATE_KEY` | Yes | Key of the funded deployer account. |
 | `ETHERSCAN_API_KEY` | For verification | [Etherscan API key](https://etherscan.io/apidashboard). One key covers BaseScan. |
 | `LKRC_INITIAL_SUPPLY` | No | Whole LKRC minted to the admin. Defaults to `0`. |
@@ -171,7 +172,7 @@ The script always checks the new implementation against the deployed one first a
 
 ## Going to mainnet
 
-A `base` network (chain id `8453`, `BASE_RPC_URL`) is configured for when that time comes. Before using it:
+A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. Before using it:
 
 - Get the contracts audited.
 - Give every role its own account. Put `DEFAULT_ADMIN_ROLE` on a multisig and `UPGRADER_ROLE` on a multisig behind a timelock.
