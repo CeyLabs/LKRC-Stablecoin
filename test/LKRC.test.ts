@@ -1,46 +1,10 @@
 import { expect } from "chai";
-import hre from "hardhat";
-import { upgrades } from "@openzeppelin/hardhat-upgrades";
-import type { LKRC, LKRCV2Mock } from "../types/ethers-contracts/index.js";
+import { connectionPromise, fixture, INITIAL_SUPPLY } from "./helpers/fixture.js";
+import type { LKRCV2Mock } from "../types/ethers-contracts/index.js";
 
 const IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
-const INITIAL_SUPPLY = 1_000_000n;
 
 describe("LKRC", function () {
-  const connectionPromise = hre.network.create();
-
-  async function deployFixture() {
-    const connection = await connectionPromise;
-    const { ethers } = connection;
-    const upgradesApi = await upgrades(hre, connection);
-    const [admin, minter, pauser, blacklister, upgrader, alice, bob, carol] = await ethers.getSigners();
-
-    const LKRC = await ethers.getContractFactory("LKRC");
-    const token = (await upgradesApi.deployProxy(
-      LKRC,
-      [INITIAL_SUPPLY, admin.address, minter.address, pauser.address, blacklister.address, upgrader.address],
-      { kind: "uups" },
-    )) as unknown as LKRC;
-    await token.waitForDeployment();
-
-    const units = (n: bigint) => n * 10n ** 18n;
-    await token.connect(admin).transfer(alice.address, units(1_000n));
-
-    return {
-      ethers,
-      upgradesApi,
-      token,
-      proxyAddress: await token.getAddress(),
-      units,
-      signers: { admin, minter, pauser, blacklister, upgrader, alice, bob, carol },
-    };
-  }
-
-  async function fixture() {
-    const { networkHelpers } = await connectionPromise;
-    return networkHelpers.loadFixture(deployFixture);
-  }
-
   describe("proxy and initialization", function () {
     it("sets metadata, supply and roles through the proxy", async function () {
       const { token, units, signers } = await fixture();

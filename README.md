@@ -64,7 +64,16 @@ npm run lint    # solhint, prettier and the TypeScript type check (run the build
 npm run format  # fix formatting
 ```
 
-The tests in [`test/LKRC.test.ts`](test/LKRC.test.ts) cover the proxy and initialization, every role, mint and burn, pause, blacklist, and upgrades: state is preserved, only `UPGRADER_ROLE` can upgrade, and the storage layout check accepts a compatible new version and rejects an incompatible one.
+The tests in [`test/`](test) are split by area:
+
+- `LKRC.test.ts`: the main flows, including upgrades through the OpenZeppelin plugin and the storage layout checks.
+- `LKRC.erc20.test.ts`: transfers, approvals, mint and burn, with boundary values and zero addresses.
+- `LKRC.access.test.ts`: initialization, role management, and every privileged function against every other caller.
+- `LKRC.compliance.test.ts`: pause, blacklist and `destroyBlackFunds`, and how they interact.
+- `LKRC.upgrade.test.ts`: `upgradeToAndCall` called directly.
+- `LKRC.invariant.test.ts`: seeded random operations checked against a model of the token.
+
+Run `npm test -- --coverage` for a coverage report.
 
 ## Deploying to Base Sepolia
 
