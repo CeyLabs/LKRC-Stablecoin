@@ -51,10 +51,18 @@ lib/
 broadcast/
 script/
 
-# Typechain
+# Typechain and Hardhat generated types
+types/
 typechain/
 typechain-types/
 
 # Temp files
 *.tmp
 *.temp
+
+# OpenZeppelin upgrades manifests for local and forked networks
+.openzeppelin/unknown-*.json
+.openzeppelin/local-*.json
+
+# Local deployment records
+deployments/localhost.json

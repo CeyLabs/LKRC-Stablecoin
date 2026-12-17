@@ -1,0 +1,12 @@
+{
+  "extends": "solhint:recommended",
+  "rules": {
+    "compiler-version": ["error", "^0.8.28"],
+    "func-visibility": ["error", { "ignoreConstructors": true }],
+    "no-empty-blocks": "off",
+    "use-natspec": "off",
+    "gas-indexed-events": "off",
+    "gas-custom-errors": "error",
+    "max-line-length": ["warn", 120]
+  }
+}
