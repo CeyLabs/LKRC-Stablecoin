@@ -10,28 +10,33 @@ export interface Deployment {
   deployer: string;
   roles?: Record<string, string>;
   initialSupply?: string;
+  token?: string;
   deployedAt?: string;
   upgradedAt?: string;
 }
 
 const DEPLOYMENTS_DIR = path.join(import.meta.dirname, "..", "deployments");
 
-export function deploymentPath(network: string): string {
-  return path.join(DEPLOYMENTS_DIR, `${network}.json`);
+/**
+ * Where a deployment record lives. The token's is `<network>.json`; another contract's is
+ * `<network>.<name>.json`, for example `baseSepolia.spender.json`.
+ */
+export function deploymentPath(network: string, name?: string): string {
+  return path.join(DEPLOYMENTS_DIR, name === undefined ? `${network}.json` : `${network}.${name}.json`);
 }
 
-export async function readDeployment(network: string): Promise<Deployment | undefined> {
+export async function readDeployment(network: string, name?: string): Promise<Deployment | undefined> {
   try {
-    return JSON.parse(await readFile(deploymentPath(network), "utf8")) as Deployment;
+    return JSON.parse(await readFile(deploymentPath(network, name), "utf8")) as Deployment;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
 }
 
-export async function writeDeployment(deployment: Deployment): Promise<string> {
+export async function writeDeployment(deployment: Deployment, name?: string): Promise<string> {
   await mkdir(DEPLOYMENTS_DIR, { recursive: true });
-  const file = deploymentPath(deployment.network);
+  const file = deploymentPath(deployment.network, name);
   await writeFile(file, `${JSON.stringify(deployment, null, 2)}\n`);
   return file;
 }
