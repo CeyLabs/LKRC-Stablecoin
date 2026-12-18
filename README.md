@@ -161,6 +161,24 @@ The script always checks the new implementation against the deployed one first a
 - **The signer holds `UPGRADER_ROLE`** (the testnet default): the new implementation is deployed and the proxy is upgraded.
 - **It does not** (the upgrader is a multisig or timelock): only the new implementation is deployed. The script prints the `upgradeToAndCall` call for the upgrader to send to the proxy.
 
+To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_CALL_FN` and `LKRC_UPGRADE_CALL_ARGS` (a JSON array). The call is included in both the direct upgrade and the printed `upgradeToAndCall` data.
+
+### V2: transfer whitelist
+
+[`contracts/LKRCV2.sol`](contracts/LKRCV2.sol) is the second implementation. On top of everything in V1 it only lets a transfer (including `transferFrom`) through when both the sender and the recipient are whitelisted, and reverts with `AccountNotWhitelisted(account)` otherwise. Mints and burns are not affected, and the pause and blacklist still apply.
+
+- `WHITELISTER_ROLE` manages the list with `addToWhitelist`, `removeFromWhitelist`, `addToWhitelistBatch(address[])` and `removeFromWhitelistBatch(address[])`. `isWhitelisted(account)` reads it.
+- `initializeV2(whitelister, initialAccounts)` grants `WHITELISTER_ROLE` and whitelists the first accounts. It runs once and only from `UPGRADER_ROLE`.
+
+Once the proxy points at V2, nobody can transfer until they are whitelisted, so upgrade and seed the list in one transaction:
+
+```bash
+LKRC_UPGRADE_CONTRACT=LKRCV2 \
+LKRC_UPGRADE_CALL_FN=initializeV2 \
+LKRC_UPGRADE_CALL_ARGS='["0xWhitelister", ["0xHolder1", "0xHolder2"]]' \
+npm run upgrade:base-sepolia
+```
+
 ### Storage rules
 
 - Never remove, reorder or change the type of a field in `LKRCStorage`. Only append.
@@ -181,7 +199,8 @@ A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you se
 ## Project layout
 
 ```
-contracts/LKRC.sol        Token implementation
+contracts/LKRC.sol        Token implementation (V1)
+contracts/LKRCV2.sol      V2 implementation: adds the transfer whitelist
 contracts/mocks/          Upgrade targets used only by the tests
 scripts/deploy.ts         Deploys the implementation and proxy
 scripts/upgrade.ts        Validates and performs an upgrade
