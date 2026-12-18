@@ -67,7 +67,7 @@ The admin holds no other role by default, so it cannot mint or upgrade until it 
 
 A non-zero `paymentRef` (an invoice or order id, for example) can be used only once per delegation, so a retried request cannot charge twice. `spendable(id)` returns what one `spend` could move right now, taking the limits, the allowance and the balance into account.
 
-The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted.
+The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. On `LKRCV2`, the holder and the recipient must also be on the transfer whitelist. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
 
 ### Roles
 
@@ -141,6 +141,7 @@ Create a throwaway wallet and fund it with Base Sepolia ETH from a Base Sepolia 
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `BASE_SEPOLIA_RPC_URL` | Yes | RPC endpoint. The public one works but is rate limited. |
+| `CHAIN_ID` | No | Chain id, which must match the RPC endpoint. Defaults to the id of the selected network (`84532` here). |
 | `DEPLOYER_PRIVATE_KEY` | Yes | Key of the funded deployer account. |
 | `ETHERSCAN_API_KEY` | For verification | [Etherscan API key](https://etherscan.io/apidashboard). One key covers BaseScan. |
 | `LKRC_INITIAL_SUPPLY` | No | Whole LKRC minted to the admin. Defaults to `0`. |
@@ -207,6 +208,24 @@ The script always checks the new implementation against the deployed one first a
 - **The signer holds `UPGRADER_ROLE`** (the testnet default): the new implementation is deployed and the proxy is upgraded.
 - **It does not** (the upgrader is a multisig or timelock): only the new implementation is deployed. The script prints the `upgradeToAndCall` call for the upgrader to send to the proxy.
 
+To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_CALL_FN` and `LKRC_UPGRADE_CALL_ARGS` (a JSON array). The call is included in both the direct upgrade and the printed `upgradeToAndCall` data.
+
+### V2: transfer whitelist
+
+[`contracts/LKRCV2.sol`](contracts/LKRCV2.sol) is the second implementation. On top of everything in V1 it only lets a transfer (including `transferFrom`) through when both the sender and the recipient are whitelisted, and reverts with `AccountNotWhitelisted(account)` otherwise. Mints and burns are not affected, and the pause and blacklist still apply.
+
+- `WHITELISTER_ROLE` manages the list with `addToWhitelist`, `removeFromWhitelist`, `addToWhitelistBatch(address[])` and `removeFromWhitelistBatch(address[])`. `isWhitelisted(account)` reads it.
+- `initializeV2(whitelister, initialAccounts)` grants `WHITELISTER_ROLE` and whitelists the first accounts. It runs once and only from `UPGRADER_ROLE`.
+
+Once the proxy points at V2, nobody can transfer until they are whitelisted, so upgrade and seed the list in one transaction:
+
+```bash
+LKRC_UPGRADE_CONTRACT=LKRCV2 \
+LKRC_UPGRADE_CALL_FN=initializeV2 \
+LKRC_UPGRADE_CALL_ARGS='["0xWhitelister", ["0xHolder1", "0xHolder2"]]' \
+npm run upgrade:base-sepolia
+```
+
 ### Storage rules
 
 - Never remove, reorder or change the type of a field in `LKRCStorage`. Only append.
@@ -218,7 +237,7 @@ The script always checks the new implementation against the deployed one first a
 
 ## Going to mainnet
 
-A `base` network (chain id `8453`, `BASE_RPC_URL`) is configured for when that time comes. Before using it:
+A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. Before using it:
 
 - Get the contracts audited.
 - Give every role its own account. Put `DEFAULT_ADMIN_ROLE` on a multisig and `UPGRADER_ROLE` on a multisig behind a timelock.
@@ -227,7 +246,8 @@ A `base` network (chain id `8453`, `BASE_RPC_URL`) is configured for when that t
 ## Project layout
 
 ```
-contracts/LKRC.sol        Token implementation
+contracts/LKRC.sol        Token implementation (V1)
+contracts/LKRCV2.sol      V2 implementation: adds the transfer whitelist
 contracts/LKRCSpender.sol Delegated spending of LKRC
 contracts/mocks/          Upgrade targets used only by the tests
 scripts/deploy.ts         Deploys the implementation and proxy
