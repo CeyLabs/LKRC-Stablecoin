@@ -43,6 +43,52 @@ The admin holds no other role by default, so it cannot mint or upgrade until it 
 - Reverts use custom errors (`AccountBlacklisted(address)`, `AccountAlreadyBlacklisted(address)`, `AccountNotBlacklisted(address)`, `ZeroAddress()`, plus OpenZeppelin's) instead of revert strings.
 - `ReentrancyGuard` was dropped. The token makes no external calls, so it had nothing to guard.
 
+## Delegated spending (`LKRCSpender`)
+
+[`contracts/LKRCSpender.sol`](contracts/LKRCSpender.sol) lets a holder delegate spending of their LKRC so that a backend can pull payments from their wallet on demand (subscriptions, bill payments, merchant top-ups) without the holder signing each one. It never holds tokens: each spend moves them straight from the holder to the recipient with `transferFrom`. Like the token, it sits behind a UUPS proxy, so holders' allowances survive upgrades.
+
+### Flow
+
+1. The holder calls `approve(spenderProxy, cap)` on the token. That allowance is the hard ceiling across all of their delegations.
+2. The holder calls `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)` and gets back an id.
+3. The executor calls `spend(id, to, amount, paymentRef)` whenever a payment is due.
+4. The holder stops it with `revokeDelegation(id)`, or stops everything by setting their allowance to zero.
+
+### Delegation rules
+
+| Field | Meaning |
+| --- | --- |
+| `executor` | The only address that may call `spend`. `address(0)` means any holder of `EXECUTOR_ROLE`, so the platform can rotate its keys without holders delegating again. |
+| `payee` | The only allowed recipient. `address(0)` lets the executor choose the recipient, which gives the executor much more power: use it only for a trusted platform executor. |
+| `maxPerSpend` | Most one `spend` may move. `0` means only `periodLimit` applies. |
+| `periodLimit` | Most that may be spent per window. Must be above zero. |
+| `period` | Window length in seconds. Windows run back to back from the creation time, so a monthly plan resets on the same boundary each time. `0` makes `periodLimit` a lifetime cap. |
+| `validUntil` | Unix time after which the delegation stops working. `0` means no expiry. |
+
+A non-zero `paymentRef` (an invoice or order id, for example) can be used only once per delegation, so a retried request cannot charge twice. `spendable(id)` returns what one `spend` could move right now, taking the limits, the allowance and the balance into account.
+
+The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. On `LKRCV2`, the holder and the recipient must also be on the transfer whitelist. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
+
+### Roles
+
+| Role | Can do |
+| --- | --- |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role |
+| `EXECUTOR_ROLE` | Call `spend` on delegations that leave `executor` unset |
+| `PAUSER_ROLE` | `pause` and `unpause` all spends. Creating and revoking delegations still work while paused. |
+| `UPGRADER_ROLE` | Upgrade the implementation |
+
+Nobody but the holder can revoke a delegation or change its rules, the admin included.
+
+### Deploying
+
+```bash
+npm run deploy-spender:local          # dry run, deploys a throwaway token too
+npm run deploy-spender:base-sepolia
+```
+
+The token address defaults to the proxy in `deployments/<network>.json` (set `LKRC_SPENDER_TOKEN` to override). Roles are set with `LKRC_SPENDER_ADMIN`, `LKRC_SPENDER_PAUSER` and `LKRC_SPENDER_UPGRADER`, and `LKRC_SPENDER_EXECUTOR` optionally gets `EXECUTOR_ROLE`. The record is written to `deployments/<network>.spender.json`.
+
 ## Requirements
 
 - Node.js 22.10 or newer
@@ -72,6 +118,7 @@ The tests in [`test/`](test) are split by area:
 - `LKRC.compliance.test.ts`: pause, blacklist and `destroyBlackFunds`, and how they interact.
 - `LKRC.upgrade.test.ts`: `upgradeToAndCall` called directly.
 - `LKRC.invariant.test.ts`: seeded random operations checked against a model of the token.
+- `LKRCSpender.test.ts`: delegations, spend limits and windows, executors, payment references, pause, and how the token's pause and blacklist apply.
 
 Run `npm test -- --coverage` for a coverage report.
 
@@ -201,8 +248,10 @@ A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you se
 ```
 contracts/LKRC.sol        Token implementation (V1)
 contracts/LKRCV2.sol      V2 implementation: adds the transfer whitelist
+contracts/LKRCSpender.sol Delegated spending of LKRC
 contracts/mocks/          Upgrade targets used only by the tests
 scripts/deploy.ts         Deploys the implementation and proxy
+scripts/deploy-spender.ts Deploys the spender behind its own proxy
 scripts/upgrade.ts        Validates and performs an upgrade
 test/LKRC.test.ts         Test suite
 hardhat.config.ts         Compiler, network and verification settings

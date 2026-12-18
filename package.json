@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "deploy:base-sepolia": "hardhat run scripts/deploy.ts --network baseSepolia",
     "upgrade:base-sepolia": "hardhat run scripts/upgrade.ts --network baseSepolia",
-    "deploy:local": "hardhat run scripts/deploy.ts"
+    "deploy:local": "hardhat run scripts/deploy.ts",
+    "deploy-spender:base-sepolia": "hardhat run scripts/deploy-spender.ts --network baseSepolia",
+    "deploy-spender:local": "hardhat run scripts/deploy-spender.ts"
   },
   "keywords": [
     "solidity",
