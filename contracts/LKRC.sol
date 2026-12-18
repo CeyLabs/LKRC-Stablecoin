@@ -191,7 +191,7 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     ///   to be off the blacklist.
     /// - Mints need the recipient to be off the blacklist.
     /// - Burns skip the blacklist so `destroyBlackFunds` can wipe a blacklisted balance.
-    function _update(address from, address to, uint256 value) internal override whenNotPaused {
+    function _update(address from, address to, uint256 value) internal virtual override whenNotPaused {
         if (to != address(0)) {
             _checkNotBlacklisted(to);
             if (from != address(0)) {
