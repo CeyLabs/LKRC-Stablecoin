@@ -1,9 +1,12 @@
-// Upgrades the LKRC proxy to a new implementation.
+// Upgrades the LKRC proxy, or the LKRCSpender proxy, to a new implementation.
 //
 //   npx hardhat run scripts/upgrade.ts --network baseSepolia
 //
-// LKRC_UPGRADE_CONTRACT  Contract to upgrade to. Defaults to "LKRC", i.e. the current source.
-// LKRC_PROXY_ADDRESS     Proxy to upgrade. Defaults to the one in deployments/<network>.json.
+// LKRC_UPGRADE_TARGET    "token" (default) or "spender": which proxy to upgrade.
+// LKRC_UPGRADE_CONTRACT  Contract to upgrade to. Defaults to the current source: "LKRC" for the
+//                        token, "LKRCSpender" for the spender.
+// LKRC_PROXY_ADDRESS     Proxy to upgrade. Defaults to the one in deployments/<network>.json,
+//                        or deployments/<network>.spender.json for the spender.
 // LKRC_UPGRADE_CALL_FN   Optional function to call on the proxy as part of the upgrade, e.g.
 //                        "initializeV2". Runs in the same transaction as the upgrade.
 // LKRC_UPGRADE_CALL_ARGS JSON array of arguments for LKRC_UPGRADE_CALL_FN, e.g.
@@ -28,14 +31,20 @@ async function main() {
   }
   const { chainId } = await ethers.provider.getNetwork();
 
-  const deployment = await readDeployment(networkName);
+  const target = process.env.LKRC_UPGRADE_TARGET || "token";
+  if (target !== "token" && target !== "spender") {
+    throw new Error(`LKRC_UPGRADE_TARGET must be "token" or "spender", got "${target}".`);
+  }
+  // The token's record has no name; the spender's is <network>.spender.json.
+  const record = target === "spender" ? "spender" : undefined;
+  const recordFile = record === undefined ? `${networkName}.json` : `${networkName}.${record}.json`;
+
+  const deployment = await readDeployment(networkName, record);
   const proxy = process.env.LKRC_PROXY_ADDRESS || deployment?.proxy;
   if (proxy === undefined || !ethers.isAddress(proxy)) {
-    throw new Error(
-      `No proxy address. Set LKRC_PROXY_ADDRESS or deploy first so deployments/${networkName}.json exists.`,
-    );
+    throw new Error(`No proxy address. Set LKRC_PROXY_ADDRESS or deploy first so deployments/${recordFile} exists.`);
   }
-  const contractName = process.env.LKRC_UPGRADE_CONTRACT || "LKRC";
+  const contractName = process.env.LKRC_UPGRADE_CONTRACT || (target === "spender" ? "LKRCSpender" : "LKRC");
   const callFn = process.env.LKRC_UPGRADE_CALL_FN || undefined;
   const callArgs: unknown[] = callFn ? JSON.parse(process.env.LKRC_UPGRADE_CALL_ARGS || "[]") : [];
   if (!Array.isArray(callArgs)) {
@@ -44,6 +53,7 @@ async function main() {
 
   console.log(`Network:  ${networkName} (chain id ${chainId})`);
   console.log(`Signer:   ${signer.address}`);
+  console.log(`Target:   ${target}`);
   console.log(`Proxy:    ${proxy}`);
   console.log(`Contract: ${contractName}`);
   if (callFn) console.log(`Call:     ${callFn}(${callArgs.map((a) => JSON.stringify(a)).join(", ")})`);
@@ -55,6 +65,7 @@ async function main() {
   await upgradesApi.validateUpgrade(proxy, factory, { kind: "uups" });
   console.log("\nStorage layout and upgrade safety checks passed.");
 
+  // Both proxies share the role and upgrade functions used below, so the token's ABI serves either.
   const token = await ethers.getContractAt("LKRC", proxy, signer);
   const canUpgrade: boolean = await token.hasRole(await token.UPGRADER_ROLE(), signer.address);
 
@@ -81,13 +92,16 @@ async function main() {
   }
 
   if (!isEphemeral(networkName) && canUpgrade) {
-    const file = await writeDeployment({
-      ...(deployment ?? { network: networkName, chainId: Number(chainId), deployer: signer.address }),
-      proxy: ethers.getAddress(proxy),
-      implementation,
-      contract: contractName,
-      upgradedAt: new Date().toISOString(),
-    });
+    const file = await writeDeployment(
+      {
+        ...(deployment ?? { network: networkName, chainId: Number(chainId), deployer: signer.address }),
+        proxy: ethers.getAddress(proxy),
+        implementation,
+        contract: contractName,
+        upgradedAt: new Date().toISOString(),
+      },
+      record,
+    );
     console.log(`\nSaved ${file}`);
   }
   if (!isEphemeral(networkName)) {

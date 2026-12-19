@@ -69,6 +69,26 @@ A non-zero `paymentRef` (an invoice or order id, for example) can be used only o
 
 The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. On `LKRCV2`, the holder and the recipient must also be on the transfer whitelist. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
 
+### Without gas in the holder's wallet (`LKRCSpenderV2` with `LKRCV3`)
+
+[`contracts/LKRCSpenderV2.sol`](contracts/LKRCSpenderV2.sol) lets the holder do steps 1, 2 and 4 by signing messages instead of sending transactions, so their wallet never needs ETH. A relayer submits the signatures and pays the gas:
+
+1. The holder signs the token's `permit` for the spender proxy (needs `LKRCV3`), and the relayer submits it.
+2. The holder signs a `CreateDelegation` message (EIP-712), and the relayer calls `createDelegationBySig(request, deadline, signature)`. `request` holds the owner and the same six rules as `createDelegation`.
+3. The executor calls `spend` as before.
+4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`. It works while paused, like `revokeDelegation`.
+
+The signed types, under the domain `LKRCSpender`, version `1`, the chain and the spender proxy address:
+
+```text
+CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
+RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
+```
+
+`nonce` is the holder's `nonces(owner)` on the spender (its own counter, separate from the token's permit nonce). Each accepted signature uses one up, so a signature works once and signatures must be submitted in the order they were signed. A signature is refused after its `deadline`, with any field changed, or on another chain or contract. Smart accounts can sign through ERC-1271. The V1 functions are unchanged, and delegations made before the upgrade keep working.
+
+A delegation by signature gives exactly what the holder signed and no more, but note what the combination allows: with `executor` and `payee` both left as `address(0)`, any `EXECUTOR_ROLE` holder can send the holder's tokens to any whitelisted wallet within the limits. Guard those keys accordingly.
+
 ### Roles
 
 | Role | Can do |
@@ -223,6 +243,31 @@ Once the proxy points at V2, nobody can transfer until they are whitelisted, so 
 LKRC_UPGRADE_CONTRACT=LKRCV2 \
 LKRC_UPGRADE_CALL_FN=initializeV2 \
 LKRC_UPGRADE_CALL_ARGS='["0xWhitelister", ["0xHolder1", "0xHolder2"]]' \
+npm run upgrade:base-sepolia
+```
+
+### V3: permit
+
+[`contracts/LKRCV3.sol`](contracts/LKRCV3.sol) is the third implementation. It adds EIP-2612 `permit(owner, spender, value, deadline, v, r, s)`: a holder approves a spender by signing a message, and anyone may submit it, so the holder's wallet needs no gas to approve. `nonces(owner)` and `DOMAIN_SEPARATOR()` are the standard ones; the domain is the token's name, version `1`, the chain and the proxy address.
+
+A permit only sets an allowance. The transfer that uses it still goes through every V2 rule (whitelist, pause, blacklist), and like `approve`, a permit is refused when the owner or the spender is blacklisted.
+
+`initializeV3()` sets the signing domain. It runs once and only from `UPGRADER_ROLE`. Run it with the upgrade, since permits signed before it would be for a domain with no name:
+
+```bash
+LKRC_UPGRADE_CONTRACT=LKRCV3 \
+LKRC_UPGRADE_CALL_FN=initializeV3 \
+npm run upgrade:base-sepolia
+```
+
+### Spender V2: delegations by signature
+
+[`contracts/LKRCSpenderV2.sol`](contracts/LKRCSpenderV2.sol) is the second implementation of the spender. See [Delegated spending](#delegated-spending-lkrcspender). Upgrade it with the same script by setting `LKRC_UPGRADE_TARGET=spender`, which reads and writes `deployments/<network>.spender.json`:
+
+```bash
+LKRC_UPGRADE_TARGET=spender \
+LKRC_UPGRADE_CONTRACT=LKRCSpenderV2 \
+LKRC_UPGRADE_CALL_FN=initializeV2 \
 npm run upgrade:base-sepolia
 ```
 

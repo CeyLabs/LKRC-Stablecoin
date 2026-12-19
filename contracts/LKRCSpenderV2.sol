@@ -20,12 +20,15 @@ import {LKRCSpender} from "./LKRCSpender.sol";
 /// @custom:oz-upgrades-from contracts/LKRCSpender.sol:LKRCSpender
 /// @custom:oz-upgrades-unsafe-allow missing-initializer
 contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
-    bytes32 public constant CREATE_DELEGATION_TYPEHASH =
-        keccak256(
-            "CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)"
-        );
-    bytes32 public constant REVOKE_DELEGATION_TYPEHASH =
-        keccak256("RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)");
+    // The EIP-712 type strings are long by nature.
+    // solhint-disable gas-small-strings, max-line-length
+    bytes32 public constant CREATE_DELEGATION_TYPEHASH = keccak256(
+        "CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 public constant REVOKE_DELEGATION_TYPEHASH = keccak256(
+        "RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)"
+    );
+    // solhint-enable gas-small-strings, max-line-length
 
     /// @notice What a holder signs to create a delegation: the arguments of `createDelegation`
     /// and whose tokens it is over.

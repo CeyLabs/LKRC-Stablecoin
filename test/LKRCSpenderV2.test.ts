@@ -1,0 +1,406 @@
+import { expect } from "chai";
+import type { Signer, TypedDataDomain } from "ethers";
+import { connectionPromise } from "./helpers/fixture.js";
+import { spenderFixture } from "./helpers/spenderFixture.js";
+import type { LKRCSpenderV2, LKRCV2, LKRCV3 } from "../types/ethers-contracts/index.js";
+
+const ZERO = "0x0000000000000000000000000000000000000000";
+const REF = "0x" + "11".repeat(32);
+const DAY = 24n * 60n * 60n;
+
+const CREATE = {
+  CreateDelegation: [
+    { name: "owner", type: "address" },
+    { name: "executor", type: "address" },
+    { name: "payee", type: "address" },
+    { name: "maxPerSpend", type: "uint256" },
+    { name: "periodLimit", type: "uint256" },
+    { name: "period", type: "uint64" },
+    { name: "validUntil", type: "uint64" },
+    { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
+  ],
+};
+const REVOKE = {
+  RevokeDelegation: [
+    { name: "owner", type: "address" },
+    { name: "id", type: "uint256" },
+    { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
+  ],
+};
+
+describe("LKRCSpenderV2 delegations by signature", function () {
+  async function latest() {
+    const { networkHelpers } = await connectionPromise;
+    return BigInt(await networkHelpers.time.latest());
+  }
+
+  /** The V1 spender fixture upgraded to V2, with the signing domain set in the same call. */
+  async function v2Fixture() {
+    const base = await spenderFixture();
+    const { ethers, upgradesApi, spenderAddress, units, signers } = base;
+    const spender = (await upgradesApi.upgradeProxy(
+      spenderAddress,
+      await ethers.getContractFactory("LKRCSpenderV2", signers.upgrader),
+      { kind: "uups", call: { fn: "initializeV2", args: [] } },
+    )) as unknown as LKRCSpenderV2;
+    const { chainId } = await ethers.provider.getNetwork();
+    const domain: TypedDataDomain = { name: "LKRCSpender", version: "1", chainId, verifyingContract: spenderAddress };
+
+    /** A delegation over `owner`'s tokens. Defaults: the platform executes, any payee, 100 per spend, 200 a day. */
+    function request(owner: string, opts: Partial<LKRCSpenderV2.DelegationRequestStruct> = {}) {
+      return {
+        owner,
+        executor: ZERO,
+        payee: ZERO,
+        maxPerSpend: units(100n),
+        periodLimit: units(200n),
+        period: DAY,
+        validUntil: 0n,
+        ...opts,
+      };
+    }
+
+    async function signCreate(
+      signer: Signer,
+      req: ReturnType<typeof request>,
+      opts: { nonce?: bigint; deadline?: bigint; domain?: TypedDataDomain } = {},
+    ) {
+      const deadline = opts.deadline ?? (await latest()) + 3600n;
+      const nonce = opts.nonce ?? (await spender.nonces(req.owner as string));
+      const signature = await signer.signTypedData(opts.domain ?? domain, CREATE, { ...req, nonce, deadline });
+      return { deadline, signature };
+    }
+
+    async function signRevoke(signer: Signer, owner: string, id: bigint, opts: { deadline?: bigint } = {}) {
+      const deadline = opts.deadline ?? (await latest()) + 3600n;
+      const nonce = await spender.nonces(owner);
+      const signature = await signer.signTypedData(domain, REVOKE, { owner, id, nonce, deadline });
+      return { deadline, signature };
+    }
+
+    return { ...base, spender, domain, request, signCreate, signRevoke };
+  }
+
+  describe("upgrade", function () {
+    it("keeps delegations made before it and sets the signing domain", async function () {
+      const base = await spenderFixture();
+      const { ethers, upgradesApi, spenderAddress, proxyAddress, units, signers } = base;
+      const { alice, executor, merchant, admin, upgrader } = signers;
+      await base.spender
+        .connect(alice)
+        .createDelegation(executor.address, merchant.address, units(100n), units(200n), DAY, 0n);
+
+      const spender = (await upgradesApi.upgradeProxy(
+        spenderAddress,
+        await ethers.getContractFactory("LKRCSpenderV2", upgrader),
+        { kind: "uups", call: { fn: "initializeV2", args: [] } },
+      )) as unknown as LKRCSpenderV2;
+
+      expect(await spender.version()).to.equal("2");
+      expect(await spender.token()).to.equal(proxyAddress);
+      expect(await spender.nextDelegationId()).to.equal(2n);
+      expect((await spender.getDelegation(1n)).owner).to.equal(alice.address);
+      expect(await spender.hasRole(await spender.DEFAULT_ADMIN_ROLE(), admin.address)).to.equal(true);
+      expect(await spender.hasRole(await spender.EXECUTOR_ROLE(), executor.address)).to.equal(true);
+
+      const { chainId } = await ethers.provider.getNetwork();
+      expect(await spender.DOMAIN_SEPARATOR()).to.equal(
+        ethers.TypedDataEncoder.hashDomain({
+          name: "LKRCSpender",
+          version: "1",
+          chainId,
+          verifyingContract: spenderAddress,
+        }),
+      );
+
+      await spender.connect(executor).spend(1n, merchant.address, units(10n), REF);
+      expect(await base.token.balanceOf(merchant.address)).to.equal(units(10n));
+    });
+
+    it("passes the storage layout check against V1", async function () {
+      const { ethers, upgradesApi, spenderAddress } = await spenderFixture();
+      await upgradesApi.validateUpgrade(spenderAddress, await ethers.getContractFactory("LKRCSpenderV2"), {
+        kind: "uups",
+      });
+    });
+
+    it("runs initializeV2 only once, and only from UPGRADER_ROLE", async function () {
+      const { ethers, upgradesApi, spenderAddress, signers } = await spenderFixture();
+      const spender = (await upgradesApi.upgradeProxy(
+        spenderAddress,
+        await ethers.getContractFactory("LKRCSpenderV2", signers.upgrader),
+        { kind: "uups" },
+      )) as unknown as LKRCSpenderV2;
+
+      await expect(spender.connect(signers.admin).initializeV2())
+        .to.be.revertedWithCustomError(spender, "AccessControlUnauthorizedAccount")
+        .withArgs(signers.admin.address, await spender.UPGRADER_ROLE());
+      await spender.connect(signers.upgrader).initializeV2();
+      await expect(spender.connect(signers.upgrader).initializeV2()).to.be.revertedWithCustomError(
+        spender,
+        "InvalidInitialization",
+      );
+    });
+
+    it("locks the implementation against direct initialization", async function () {
+      const { ethers } = await spenderFixture();
+      const impl = await (await ethers.getContractFactory("LKRCSpenderV2")).deploy();
+      await expect(impl.initializeV2()).to.be.revertedWithCustomError(impl, "InvalidInitialization");
+    });
+  });
+
+  describe("createDelegationBySig", function () {
+    it("creates the owner's delegation from a signature that someone else submits", async function () {
+      const { spender, request, signCreate, units, signers } = await v2Fixture();
+      const { alice, bob, executor, merchant } = signers;
+      const req = request(alice.address, { executor: executor.address, payee: merchant.address });
+      const { deadline, signature } = await signCreate(alice, req);
+
+      await expect(spender.connect(bob).createDelegationBySig(req, deadline, signature))
+        .to.emit(spender, "DelegationCreated")
+        .withArgs(1n, alice.address, executor.address, merchant.address, units(100n), units(200n), DAY, 0n);
+
+      const d = await spender.getDelegation(1n);
+      expect(d.owner).to.equal(alice.address);
+      expect(d.executor).to.equal(executor.address);
+      expect(d.payee).to.equal(merchant.address);
+      expect(await spender.nonces(alice.address)).to.equal(1n);
+      expect(await spender.nextDelegationId()).to.equal(2n);
+    });
+
+    it("accepts a signature only once", async function () {
+      const { spender, request, signCreate, signers } = await v2Fixture();
+      const req = request(signers.alice.address);
+      const { deadline, signature } = await signCreate(signers.alice, req);
+      await spender.createDelegationBySig(req, deadline, signature);
+
+      await expect(spender.createDelegationBySig(req, deadline, signature))
+        .to.be.revertedWithCustomError(spender, "InvalidSignature")
+        .withArgs(signers.alice.address);
+      expect(await spender.nextDelegationId()).to.equal(2n);
+    });
+
+    it("refuses a signature past its deadline", async function () {
+      const { spender, request, signCreate, signers } = await v2Fixture();
+      const req = request(signers.alice.address);
+      const deadline = (await latest()) - 1n;
+      const { signature } = await signCreate(signers.alice, req, { deadline });
+
+      await expect(spender.createDelegationBySig(req, deadline, signature))
+        .to.be.revertedWithCustomError(spender, "SignatureExpired")
+        .withArgs(deadline);
+    });
+
+    it("refuses someone else's signature, any changed rule, another deadline and another domain", async function () {
+      const { spender, request, signCreate, domain, units, signers } = await v2Fixture();
+      const { alice, bob, merchant } = signers;
+      const req = request(alice.address);
+      const refused = (r: typeof req, deadline: bigint, signature: string) =>
+        expect(spender.createDelegationBySig(r, deadline, signature))
+          .to.be.revertedWithCustomError(spender, "InvalidSignature")
+          .withArgs(alice.address);
+
+      const forged = await signCreate(bob, req);
+      await refused(req, forged.deadline, forged.signature);
+
+      const { deadline, signature } = await signCreate(alice, req);
+      await refused({ ...req, executor: bob.address }, deadline, signature);
+      await refused({ ...req, payee: merchant.address }, deadline, signature);
+      await refused({ ...req, maxPerSpend: units(200n) }, deadline, signature);
+      await refused({ ...req, periodLimit: units(1_000n) }, deadline, signature);
+      await refused({ ...req, period: 0n }, deadline, signature);
+      await refused({ ...req, validUntil: deadline + DAY }, deadline, signature);
+      await refused(req, deadline + 1n, signature);
+
+      const elsewhere = await signCreate(alice, req, { domain: { ...domain, chainId: 1n } });
+      await refused(req, elsewhere.deadline, elsewhere.signature);
+      const stale = await signCreate(alice, req, { nonce: 5n });
+      await refused(req, stale.deadline, stale.signature);
+
+      expect(await spender.nextDelegationId()).to.equal(1n);
+    });
+
+    it("refuses the zero address as owner", async function () {
+      const { spender, request, signCreate, signers } = await v2Fixture();
+      const req = request(ZERO);
+      const { deadline, signature } = await signCreate(signers.alice, req);
+      await expect(spender.createDelegationBySig(req, deadline, signature)).to.be.revertedWithCustomError(
+        spender,
+        "ZeroAddress",
+      );
+    });
+
+    it("keeps the rules of createDelegation", async function () {
+      const { spender, request, signCreate, units, signers } = await v2Fixture();
+      const { alice } = signers;
+
+      const noLimit = request(alice.address, { maxPerSpend: 0n, periodLimit: 0n });
+      const a = await signCreate(alice, noLimit);
+      await expect(spender.createDelegationBySig(noLimit, a.deadline, a.signature)).to.be.revertedWithCustomError(
+        spender,
+        "InvalidLimits",
+      );
+
+      const tooBig = request(alice.address, { maxPerSpend: units(300n) });
+      const b = await signCreate(alice, tooBig);
+      await expect(spender.createDelegationBySig(tooBig, b.deadline, b.signature)).to.be.revertedWithCustomError(
+        spender,
+        "InvalidLimits",
+      );
+
+      const expired = request(alice.address, { validUntil: (await latest()) - 1n });
+      const c = await signCreate(alice, expired);
+      await expect(spender.createDelegationBySig(expired, c.deadline, c.signature)).to.be.revertedWithCustomError(
+        spender,
+        "InvalidExpiry",
+      );
+      // A refused call is rolled back, so the nonce was not used up.
+      expect(await spender.nonces(alice.address)).to.equal(0n);
+    });
+
+    it("leaves createDelegation as it was", async function () {
+      const { spender, units, signers } = await v2Fixture();
+      const { alice, executor, merchant } = signers;
+      await spender
+        .connect(alice)
+        .createDelegation(executor.address, merchant.address, units(100n), units(200n), DAY, 0n);
+      expect((await spender.getDelegation(1n)).owner).to.equal(alice.address);
+      expect(await spender.nonces(alice.address)).to.equal(0n);
+    });
+  });
+
+  describe("revokeDelegationBySig", function () {
+    async function withDelegation() {
+      const f = await v2Fixture();
+      const req = f.request(f.signers.alice.address);
+      const { deadline, signature } = await f.signCreate(f.signers.alice, req);
+      await f.spender.createDelegationBySig(req, deadline, signature);
+      return { ...f, id: 1n };
+    }
+
+    it("revokes from the owner's signature, also while paused", async function () {
+      const { spender, signRevoke, id, units, signers } = await withDelegation();
+      const { alice, bob, executor, merchant, pauser } = signers;
+      await spender.connect(pauser).pause();
+      const { deadline, signature } = await signRevoke(alice, alice.address, id);
+
+      await expect(spender.connect(bob).revokeDelegationBySig(id, alice.address, deadline, signature))
+        .to.emit(spender, "DelegationRevoked")
+        .withArgs(id, alice.address);
+      expect(await spender.nonces(alice.address)).to.equal(2n);
+
+      await spender.connect(pauser).unpause();
+      await expect(spender.connect(executor).spend(id, merchant.address, units(1n), REF))
+        .to.be.revertedWithCustomError(spender, "DelegationIsRevoked")
+        .withArgs(id);
+    });
+
+    it("accepts a signature only once", async function () {
+      const { spender, signRevoke, id, signers } = await withDelegation();
+      const { alice } = signers;
+      const { deadline, signature } = await signRevoke(alice, alice.address, id);
+      await spender.revokeDelegationBySig(id, alice.address, deadline, signature);
+      await expect(spender.revokeDelegationBySig(id, alice.address, deadline, signature))
+        .to.be.revertedWithCustomError(spender, "InvalidSignature")
+        .withArgs(alice.address);
+    });
+
+    it("refuses anyone but the owner", async function () {
+      const { spender, signRevoke, id, signers } = await withDelegation();
+      const { alice, bob } = signers;
+
+      // Bob signs for himself: a good signature, but it is not his delegation.
+      const own = await signRevoke(bob, bob.address, id);
+      await expect(spender.revokeDelegationBySig(id, bob.address, own.deadline, own.signature))
+        .to.be.revertedWithCustomError(spender, "NotDelegationOwner")
+        .withArgs(id, bob.address);
+
+      // Bob signs in alice's name.
+      const forged = await signRevoke(bob, alice.address, id);
+      await expect(spender.revokeDelegationBySig(id, alice.address, forged.deadline, forged.signature))
+        .to.be.revertedWithCustomError(spender, "InvalidSignature")
+        .withArgs(alice.address);
+      expect((await spender.getDelegation(id)).revoked).to.equal(false);
+    });
+
+    it("refuses a signature past its deadline, for another id, or for a delegation that does not exist", async function () {
+      const { spender, signRevoke, id, signers } = await withDelegation();
+      const { alice } = signers;
+
+      const deadline = (await latest()) - 1n;
+      const late = await signRevoke(alice, alice.address, id, { deadline });
+      await expect(spender.revokeDelegationBySig(id, alice.address, deadline, late.signature))
+        .to.be.revertedWithCustomError(spender, "SignatureExpired")
+        .withArgs(deadline);
+
+      const other = await signRevoke(alice, alice.address, 7n);
+      await expect(spender.revokeDelegationBySig(id, alice.address, other.deadline, other.signature))
+        .to.be.revertedWithCustomError(spender, "InvalidSignature")
+        .withArgs(alice.address);
+      await expect(spender.revokeDelegationBySig(7n, alice.address, other.deadline, other.signature))
+        .to.be.revertedWithCustomError(spender, "DelegationNotFound")
+        .withArgs(7n);
+    });
+  });
+
+  describe("with LKRC V3", function () {
+    it("moves a holder's tokens without the holder ever holding gas", async function () {
+      const f = await v2Fixture();
+      const { ethers, upgradesApi, proxyAddress, spender, spenderAddress, units, signers } = f;
+      const { admin, bob, carol, executor, upgrader } = signers;
+      const holder = ethers.Wallet.createRandom();
+
+      await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV2", upgrader), {
+        kind: "uups",
+        call: { fn: "initializeV2", args: [carol.address, [admin.address, bob.address, holder.address]] },
+      });
+      const token = (await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV3", upgrader), {
+        kind: "uups",
+        call: { fn: "initializeV3", args: [] },
+      })) as unknown as LKRCV3 & LKRCV2;
+      await token.connect(admin).transfer(holder.address, units(500n));
+
+      // The holder signs twice, off chain: the token's permit and the delegation.
+      const { chainId } = await ethers.provider.getNetwork();
+      const deadline = (await latest()) + 3600n;
+      const permit = ethers.Signature.from(
+        await holder.signTypedData(
+          { name: await token.name(), version: "1", chainId, verifyingContract: proxyAddress },
+          {
+            Permit: [
+              { name: "owner", type: "address" },
+              { name: "spender", type: "address" },
+              { name: "value", type: "uint256" },
+              { name: "nonce", type: "uint256" },
+              { name: "deadline", type: "uint256" },
+            ],
+          },
+          { owner: holder.address, spender: spenderAddress, value: ethers.MaxUint256, nonce: 0n, deadline },
+        ),
+      );
+      const req = f.request(holder.address);
+      const created = await f.signCreate(holder, req);
+
+      // The relayer (a platform executor) submits both and spends.
+      await token
+        .connect(executor)
+        .permit(holder.address, spenderAddress, ethers.MaxUint256, deadline, permit.v, permit.r, permit.s);
+      await spender.connect(executor).createDelegationBySig(req, created.deadline, created.signature);
+      await expect(spender.connect(executor).spend(1n, bob.address, units(40n), REF))
+        .to.emit(spender, "Spent")
+        .withArgs(1n, holder.address, bob.address, executor.address, units(40n), REF);
+
+      expect(await token.balanceOf(bob.address)).to.equal(units(40n));
+      expect(await token.balanceOf(holder.address)).to.equal(units(460n));
+      expect(await ethers.provider.getBalance(holder.address)).to.equal(0n);
+
+      // The whitelist still decides where the tokens may go.
+      const stranger = ethers.Wallet.createRandom().address;
+      await expect(spender.connect(executor).spend(1n, stranger, units(1n), "0x" + "22".repeat(32)))
+        .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
+        .withArgs(stranger);
+    });
+  });
+});
