@@ -96,7 +96,7 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     // ------------------------------------------------------------------
 
     /// @notice Mints `amount` (in wei) to `to`.
-    function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
+    function mint(address to, uint256 amount) public virtual onlyRole(MINTER_ROLE) {
         _mint(to, amount);
     }
 
