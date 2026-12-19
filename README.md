@@ -249,7 +249,7 @@ LKRC_UPGRADE_CALL_ARGS='["0xWhitelister", ["0xHolder1", "0xHolder2"]]' \
 npm run upgrade:base-sepolia
 ```
 
-### V3: permit
+### V3: permit and whitelist switch
 
 [`contracts/LKRCV3.sol`](contracts/LKRCV3.sol) is the third implementation. It adds EIP-2612 `permit(owner, spender, value, deadline, v, r, s)`: a holder approves a spender by signing a message, and anyone may submit it, so the holder's wallet needs no gas to approve. `nonces(owner)` and `DOMAIN_SEPARATOR()` are the standard ones; the domain is the token's name, version `1`, the chain and the proxy address.
 
@@ -262,6 +262,8 @@ LKRC_UPGRADE_CONTRACT=LKRCV3 \
 LKRC_UPGRADE_CALL_FN=initializeV3 \
 npm run upgrade:base-sepolia
 ```
+
+V3 also lets `DEFAULT_ADMIN_ROLE` switch the transfer whitelist off and on with `setWhitelistEnabled(bool)`, and `isWhitelistEnabled()` reads it. It is on after the upgrade, so nothing changes for transfers until the admin turns it off. While it is off, any two accounts may transfer to each other; the pause and the blacklist still apply. The list itself is kept, and `WHITELISTER_ROLE` can keep editing it, so turning the switch back on restores the same rule. Each change emits `WhitelistEnabledUpdated(enabled)`, and setting the state it is already in reverts with `WhitelistEnabledUnchanged(enabled)`.
 
 ### Spender V2: delegations by signature
 
