@@ -336,7 +336,7 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         if (d.owner == address(0)) revert DelegationNotFound(id);
     }
 
-    function _getStorage() private pure returns (LKRCSpenderStorage storage $) {
+    function _getStorage() internal pure returns (LKRCSpenderStorage storage $) {
         // solhint-disable-next-line no-inline-assembly
         assembly {
             $.slot := LKRC_SPENDER_STORAGE_LOCATION

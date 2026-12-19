@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {EIP712Upgradeable} from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
 import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {LKRCSpender} from "./LKRCSpender.sol";
 
@@ -11,7 +13,8 @@ import {LKRCSpender} from "./LKRCSpender.sol";
 /// delegation by signing a message (EIP-712) that anyone may submit, so the holder's account
 /// never needs gas. Together with the token's `permit` (LKRC V3) a holder can approve this
 /// contract and delegate without sending a transaction: a relayer submits both signatures and
-/// then spends as the delegation's executor.
+/// then spends as the delegation's executor. For a single payment the holder can skip the
+/// delegation and sign the payment itself (`spendBySig`).
 /// @dev A signature names every rule of the delegation, the holder's next nonce and a deadline.
 /// The nonce is used up when it is accepted, so a signature works once, and the domain binds it
 /// to this proxy on this chain. Everything V1 does is unchanged: `createDelegation`,
@@ -20,6 +23,8 @@ import {LKRCSpender} from "./LKRCSpender.sol";
 /// @custom:oz-upgrades-from contracts/LKRCSpender.sol:LKRCSpender
 /// @custom:oz-upgrades-unsafe-allow missing-initializer
 contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
+    using SafeERC20 for IERC20;
+
     // The EIP-712 type strings are long by nature.
     // solhint-disable gas-small-strings, max-line-length
     bytes32 public constant CREATE_DELEGATION_TYPEHASH = keccak256(
@@ -28,7 +33,14 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
     bytes32 public constant REVOKE_DELEGATION_TYPEHASH = keccak256(
         "RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)"
     );
+    bytes32 public constant SPEND_TYPEHASH = keccak256(
+        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)"
+    );
     // solhint-enable gas-small-strings, max-line-length
+
+    /// @param submitter Who sent the transaction. The owner's signature is what allowed it.
+    /// @param paymentRef Caller supplied id, such as an invoice or order id. Zero if none was given.
+    event SpentBySig(address indexed owner, address indexed to, address submitter, uint256 amount, bytes32 paymentRef);
 
     /// @notice What a holder signs to create a delegation: the arguments of `createDelegation`
     /// and whose tokens it is over.
@@ -88,6 +100,30 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
         bytes32 structHash = keccak256(abi.encode(REVOKE_DELEGATION_TYPEHASH, owner, id, _useNonce(owner), deadline));
         _checkSignature(owner, structHash, deadline, signature);
         _revokeDelegation(id, owner);
+    }
+
+    /// @notice Moves `amount` of `owner`'s tokens to `to` once, from a message `owner` signed for
+    /// exactly this payment. Anyone may submit it, and no delegation is involved: the signature
+    /// is the permission. The owner must have approved this contract on the token.
+    /// @param paymentRef Optional id of the payment. It is part of what the owner signs.
+    /// @param deadline Unix time after which the signature is no longer accepted.
+    function spendBySig(
+        address owner,
+        address to,
+        uint256 amount,
+        bytes32 paymentRef,
+        uint256 deadline,
+        bytes calldata signature
+    ) external whenNotPaused {
+        if (owner == address(0) || to == address(0)) revert ZeroAddress();
+        if (amount == 0) revert ZeroAmount();
+        bytes32 structHash = keccak256(
+            abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, _useNonce(owner), deadline)
+        );
+        _checkSignature(owner, structHash, deadline, signature);
+
+        emit SpentBySig(owner, to, _msgSender(), amount, paymentRef);
+        _getStorage().token.safeTransferFrom(owner, to, amount);
     }
 
     /// @notice The EIP-712 domain separator signatures must be made for.

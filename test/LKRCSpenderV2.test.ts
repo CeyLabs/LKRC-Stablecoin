@@ -30,6 +30,17 @@ const REVOKE = {
   ],
 };
 
+const SPEND = {
+  Spend: [
+    { name: "owner", type: "address" },
+    { name: "to", type: "address" },
+    { name: "amount", type: "uint256" },
+    { name: "paymentRef", type: "bytes32" },
+    { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
+  ],
+};
+
 describe("LKRCSpenderV2 delegations by signature", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
@@ -80,7 +91,22 @@ describe("LKRCSpenderV2 delegations by signature", function () {
       return { deadline, signature };
     }
 
-    return { ...base, spender, domain, request, signCreate, signRevoke };
+    /** `signer` signs one payment of `amount` from `owner` to `to`. */
+    async function signSpend(
+      signer: Signer,
+      owner: string,
+      to: string,
+      amount: bigint,
+      opts: { deadline?: bigint; paymentRef?: string } = {},
+    ) {
+      const deadline = opts.deadline ?? (await latest()) + 3600n;
+      const nonce = await spender.nonces(owner);
+      const paymentRef = opts.paymentRef ?? REF;
+      const signature = await signer.signTypedData(domain, SPEND, { owner, to, amount, paymentRef, nonce, deadline });
+      return { deadline, signature, paymentRef };
+    }
+
+    return { ...base, spender, domain, request, signCreate, signRevoke, signSpend };
   }
 
   describe("upgrade", function () {
@@ -345,6 +371,97 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
   });
 
+  describe("spendBySig", function () {
+    it("moves exactly the signed payment, submitted by someone else", async function () {
+      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { alice, bob, merchant } = signers;
+      const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
+
+      await expect(
+        spender.connect(bob).spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature),
+      )
+        .to.emit(spender, "SpentBySig")
+        .withArgs(alice.address, merchant.address, bob.address, units(30n), REF);
+      expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
+      expect(await token.balanceOf(alice.address)).to.equal(units(970n));
+      expect(await spender.nonces(alice.address)).to.equal(1n);
+      // No delegation was made for it.
+      expect(await spender.nextDelegationId()).to.equal(1n);
+    });
+
+    it("accepts a signature only once", async function () {
+      const { spender, signSpend, units, signers } = await v2Fixture();
+      const { alice, merchant } = signers;
+      const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
+
+      await expect(spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature))
+        .to.be.revertedWithCustomError(spender, "InvalidSignature")
+        .withArgs(alice.address);
+    });
+
+    it("refuses another recipient, amount, reference or deadline, and someone else's signature", async function () {
+      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { alice, bob, merchant } = signers;
+      const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
+      const refused = (to: string, amount: bigint, ref: string, until: bigint, sig: string) =>
+        expect(spender.spendBySig(alice.address, to, amount, ref, until, sig))
+          .to.be.revertedWithCustomError(spender, "InvalidSignature")
+          .withArgs(alice.address);
+
+      await refused(bob.address, units(30n), REF, deadline, signature);
+      await refused(merchant.address, units(31n), REF, deadline, signature);
+      await refused(merchant.address, units(30n), "0x" + "22".repeat(32), deadline, signature);
+      await refused(merchant.address, units(30n), REF, deadline + 1n, signature);
+      const forged = await signSpend(bob, alice.address, bob.address, units(30n));
+      await refused(bob.address, units(30n), REF, forged.deadline, forged.signature);
+      expect(await token.balanceOf(alice.address)).to.equal(units(1_000n));
+    });
+
+    it("refuses a signature past its deadline, a zero amount and the zero address", async function () {
+      const { spender, signSpend, units, signers } = await v2Fixture();
+      const { alice, merchant } = signers;
+
+      const deadline = (await latest()) - 1n;
+      const late = await signSpend(alice, alice.address, merchant.address, units(30n), { deadline });
+      await expect(spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, late.signature))
+        .to.be.revertedWithCustomError(spender, "SignatureExpired")
+        .withArgs(deadline);
+
+      const ok = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await expect(
+        spender.spendBySig(alice.address, merchant.address, 0n, REF, ok.deadline, ok.signature),
+      ).to.be.revertedWithCustomError(spender, "ZeroAmount");
+      await expect(
+        spender.spendBySig(alice.address, ZERO, units(30n), REF, ok.deadline, ok.signature),
+      ).to.be.revertedWithCustomError(spender, "ZeroAddress");
+      await expect(
+        spender.spendBySig(ZERO, merchant.address, units(30n), REF, ok.deadline, ok.signature),
+      ).to.be.revertedWithCustomError(spender, "ZeroAddress");
+    });
+
+    it("does not move anything while paused, or beyond the owner's allowance", async function () {
+      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { alice, merchant, pauser } = signers;
+
+      const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await spender.connect(pauser).pause();
+      await expect(
+        spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature),
+      ).to.be.revertedWithCustomError(spender, "EnforcedPause");
+      await spender.connect(pauser).unpause();
+
+      // The fixture approved 500.
+      const big = await signSpend(alice, alice.address, merchant.address, units(600n));
+      await expect(
+        spender.spendBySig(alice.address, merchant.address, units(600n), REF, big.deadline, big.signature),
+      ).to.be.revertedWithCustomError(token, "ERC20InsufficientAllowance");
+      // Rolled back with its nonce, so the earlier signature still works.
+      await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
+      expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
+    });
+  });
+
   describe("with LKRC V3", function () {
     it("moves a holder's tokens without the holder ever holding gas", async function () {
       const f = await v2Fixture();
@@ -394,6 +511,14 @@ describe("LKRCSpenderV2 delegations by signature", function () {
 
       expect(await token.balanceOf(bob.address)).to.equal(units(40n));
       expect(await token.balanceOf(holder.address)).to.equal(units(460n));
+
+      // A single payment needs no delegation: the holder signs it and the relayer submits it.
+      const once = await f.signSpend(holder, holder.address, bob.address, units(60n));
+      await spender
+        .connect(executor)
+        .spendBySig(holder.address, bob.address, units(60n), once.paymentRef, once.deadline, once.signature);
+      expect(await token.balanceOf(bob.address)).to.equal(units(100n));
+      expect(await token.balanceOf(holder.address)).to.equal(units(400n));
       expect(await ethers.provider.getBalance(holder.address)).to.equal(0n);
 
       // The whitelist still decides where the tokens may go.

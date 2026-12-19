@@ -78,11 +78,14 @@ The token's own rules still apply on every spend: nothing moves while the token 
 3. The executor calls `spend` as before.
 4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`. It works while paused, like `revokeDelegation`.
 
+For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else, and it stops while the spender is paused.
+
 The signed types, under the domain `LKRCSpender`, version `1`, the chain and the spender proxy address:
 
 ```text
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
 ```
 
 `nonce` is the holder's `nonces(owner)` on the spender (its own counter, separate from the token's permit nonce). Each accepted signature uses one up, so a signature works once and signatures must be submitted in the order they were signed. A signature is refused after its `deadline`, with any field changed, or on another chain or contract. Smart accounts can sign through ERC-1271. The V1 functions are unchanged, and delegations made before the upgrade keep working.
