@@ -89,7 +89,7 @@ contract LKRCV2 is LKRC {
         return _getLKRCV2Storage().whitelisted[account];
     }
 
-    function version() external pure returns (string memory) {
+    function version() external pure virtual returns (string memory) {
         return "2";
     }
 
@@ -100,13 +100,19 @@ contract LKRCV2 is LKRC {
     /// @dev Transfers need both `from` and `to` on the whitelist. Mints (`from` is zero) and
     /// burns (`to` is zero) skip it. The V1 pause and blacklist checks run afterwards in
     /// `super._update`.
-    function _update(address from, address to, uint256 value) internal override {
+    function _update(address from, address to, uint256 value) internal virtual override {
         if (from != address(0) && to != address(0)) {
-            LKRCV2Storage storage $ = _getLKRCV2Storage();
-            if (!$.whitelisted[from]) revert AccountNotWhitelisted(from);
-            if (!$.whitelisted[to]) revert AccountNotWhitelisted(to);
+            _checkWhitelisted(from, to);
         }
         super._update(from, to, value);
+    }
+
+    /// @dev Reverts unless both `from` and `to` are whitelisted. Virtual so a later
+    /// implementation can relax the rule.
+    function _checkWhitelisted(address from, address to) internal view virtual {
+        LKRCV2Storage storage $ = _getLKRCV2Storage();
+        if (!$.whitelisted[from]) revert AccountNotWhitelisted(from);
+        if (!$.whitelisted[to]) revert AccountNotWhitelisted(to);
     }
 
     function _addToWhitelistBatch(address[] calldata accounts) private {

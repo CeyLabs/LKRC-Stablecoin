@@ -181,7 +181,7 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     function approve(
         address spender,
         uint256 value
-    ) public override notBlacklisted(_msgSender()) notBlacklisted(spender) returns (bool) {
+    ) public virtual override notBlacklisted(_msgSender()) notBlacklisted(spender) returns (bool) {
         return super.approve(spender, value);
     }
 

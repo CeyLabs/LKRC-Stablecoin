@@ -151,6 +151,20 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         uint64 period,
         uint64 validUntil
     ) external returns (uint256 id) {
+        return _createDelegation(_msgSender(), executor, payee, maxPerSpend, periodLimit, period, validUntil);
+    }
+
+    /// @dev Creates a delegation over `owner`'s tokens. The caller has established that `owner`
+    /// asked for it: `createDelegation` passes the sender, later versions a verified signer.
+    function _createDelegation(
+        address owner,
+        address executor,
+        address payee,
+        uint256 maxPerSpend,
+        uint256 periodLimit,
+        uint64 period,
+        uint64 validUntil
+    ) internal returns (uint256 id) {
         if (periodLimit == 0 || maxPerSpend > periodLimit) revert InvalidLimits();
         // solhint-disable-next-line not-rely-on-time, gas-strict-inequalities
         if (validUntil != 0 && validUntil <= block.timestamp) revert InvalidExpiry();
@@ -158,7 +172,6 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         LKRCSpenderStorage storage $ = _getStorage();
         id = $.nextDelegationId;
         $.nextDelegationId = id + 1;
-        address owner = _msgSender();
         $.delegations[id] = Delegation({
             owner: owner,
             executor: executor,
@@ -178,8 +191,14 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
 
     /// @notice Permanently stops a delegation. Only its owner can revoke it. Works while paused.
     function revokeDelegation(uint256 id) external {
+        _revokeDelegation(id, _msgSender());
+    }
+
+    /// @dev Revokes delegation `id` for `caller`, who must be its owner. The caller of this
+    /// function has established who `caller` is: the sender, or a verified signer.
+    function _revokeDelegation(uint256 id, address caller) internal {
         Delegation storage d = _getExisting(id);
-        if (d.owner != _msgSender()) revert NotDelegationOwner(id, _msgSender());
+        if (d.owner != caller) revert NotDelegationOwner(id, caller);
         if (d.revoked) revert DelegationIsRevoked(id);
         d.revoked = true;
         emit DelegationRevoked(id, d.owner);
@@ -312,12 +331,12 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         return 0;
     }
 
-    function _getExisting(uint256 id) private view returns (Delegation storage d) {
+    function _getExisting(uint256 id) internal view returns (Delegation storage d) {
         d = _getStorage().delegations[id];
         if (d.owner == address(0)) revert DelegationNotFound(id);
     }
 
-    function _getStorage() private pure returns (LKRCSpenderStorage storage $) {
+    function _getStorage() internal pure returns (LKRCSpenderStorage storage $) {
         // solhint-disable-next-line no-inline-assembly
         assembly {
             $.slot := LKRC_SPENDER_STORAGE_LOCATION
