@@ -400,6 +400,33 @@ describe("LKRCSpenderV2 delegations by signature", function () {
         .withArgs(alice.address);
     });
 
+    it("pays a reference only once per owner, even when it is signed again", async function () {
+      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { alice, admin, merchant } = signers;
+      const first = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await spender.spendBySig(alice.address, merchant.address, units(30n), REF, first.deadline, first.signature);
+      expect(await spender.isSigPaymentRefUsed(alice.address, REF)).to.equal(true);
+
+      const again = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await expect(
+        spender.spendBySig(alice.address, merchant.address, units(30n), REF, again.deadline, again.signature),
+      )
+        .to.be.revertedWithCustomError(spender, "SigPaymentRefAlreadyUsed")
+        .withArgs(alice.address, REF);
+      expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
+
+      // Another owner may use the same reference, and a zero reference is never recorded.
+      await token.connect(admin).approve(await spender.getAddress(), units(100n));
+      const other = await signSpend(admin, admin.address, merchant.address, units(5n));
+      await spender.spendBySig(admin.address, merchant.address, units(5n), REF, other.deadline, other.signature);
+      const none = "0x" + "00".repeat(32);
+      for (let i = 0; i < 2; i++) {
+        const free = await signSpend(alice, alice.address, merchant.address, units(1n), { paymentRef: none });
+        await spender.spendBySig(alice.address, merchant.address, units(1n), none, free.deadline, free.signature);
+      }
+      expect(await spender.isSigPaymentRefUsed(alice.address, none)).to.equal(false);
+    });
+
     it("refuses another recipient, amount, reference or deadline, and someone else's signature", async function () {
       const { spender, token, signSpend, units, signers } = await v2Fixture();
       const { alice, bob, merchant } = signers;
@@ -456,7 +483,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
       await expect(
         spender.spendBySig(alice.address, merchant.address, units(600n), REF, big.deadline, big.signature),
       ).to.be.revertedWithCustomError(token, "ERC20InsufficientAllowance");
-      // Rolled back with its nonce, so the earlier signature still works.
+      // Rolled back with its nonce and reference, so the earlier signature still works.
       await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
       expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
     });

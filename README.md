@@ -78,7 +78,7 @@ The token's own rules still apply on every spend: nothing moves while the token 
 3. The executor calls `spend` as before.
 4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`. It works while paused, like `revokeDelegation`.
 
-For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else, and it stops while the spender is paused.
+For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else, a non-zero `paymentRef` is paid only once per holder, and it stops while the spender is paused.
 
 The signed types, under the domain `LKRCSpender`, version `1`, the chain and the spender proxy address:
 

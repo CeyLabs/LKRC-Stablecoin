@@ -38,6 +38,16 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
     );
     // solhint-enable gas-small-strings, max-line-length
 
+    /// @custom:storage-location erc7201:lkrc.storage.LKRCSpenderV2
+    struct LKRCSpenderV2Storage {
+        /// owner => paymentRef => already paid by `spendBySig`.
+        mapping(address owner => mapping(bytes32 paymentRef => bool)) usedSigPaymentRefs;
+    }
+
+    // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRCSpenderV2")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant LKRC_SPENDER_V2_STORAGE_LOCATION =
+        0x74617df664c16f5e6a77ddaaeca519915550de817852f085c482db720934a700;
+
     /// @param submitter Who sent the transaction. The owner's signature is what allowed it.
     /// @param paymentRef Caller supplied id, such as an invoice or order id. Zero if none was given.
     event SpentBySig(address indexed owner, address indexed to, address submitter, uint256 amount, bytes32 paymentRef);
@@ -56,6 +66,7 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
 
     error SignatureExpired(uint256 deadline);
     error InvalidSignature(address owner);
+    error SigPaymentRefAlreadyUsed(address owner, bytes32 paymentRef);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -105,7 +116,9 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
     /// @notice Moves `amount` of `owner`'s tokens to `to` once, from a message `owner` signed for
     /// exactly this payment. Anyone may submit it, and no delegation is involved: the signature
     /// is the permission. The owner must have approved this contract on the token.
-    /// @param paymentRef Optional id of the payment. It is part of what the owner signs.
+    /// @param paymentRef Optional id of the payment (an invoice or order id, for example). It is
+    /// part of what the owner signs, and a non-zero paymentRef can be used only once per owner,
+    /// so a payment signed a second time by mistake cannot be paid twice.
     /// @param deadline Unix time after which the signature is no longer accepted.
     function spendBySig(
         address owner,
@@ -122,6 +135,12 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
         );
         _checkSignature(owner, structHash, deadline, signature);
 
+        if (paymentRef != bytes32(0)) {
+            LKRCSpenderV2Storage storage $ = _getV2Storage();
+            if ($.usedSigPaymentRefs[owner][paymentRef]) revert SigPaymentRefAlreadyUsed(owner, paymentRef);
+            $.usedSigPaymentRefs[owner][paymentRef] = true;
+        }
+
         emit SpentBySig(owner, to, _msgSender(), amount, paymentRef);
         _getStorage().token.safeTransferFrom(owner, to, amount);
     }
@@ -130,6 +149,11 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
     // solhint-disable-next-line func-name-mixedcase
     function DOMAIN_SEPARATOR() external view returns (bytes32) {
         return _domainSeparatorV4();
+    }
+
+    /// @notice True when `owner` has already paid `paymentRef` through `spendBySig`.
+    function isSigPaymentRefUsed(address owner, bytes32 paymentRef) external view returns (bool) {
+        return _getV2Storage().usedSigPaymentRefs[owner][paymentRef];
     }
 
     /// @notice The implementation version.
@@ -166,6 +190,13 @@ contract LKRCSpenderV2 is LKRCSpender, EIP712Upgradeable, NoncesUpgradeable {
         if (block.timestamp > deadline) revert SignatureExpired(deadline);
         if (!SignatureChecker.isValidSignatureNow(owner, _hashTypedDataV4(structHash), signature)) {
             revert InvalidSignature(owner);
+        }
+    }
+
+    function _getV2Storage() private pure returns (LKRCSpenderV2Storage storage $) {
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            $.slot := LKRC_SPENDER_V2_STORAGE_LOCATION
         }
     }
 }
