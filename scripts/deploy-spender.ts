@@ -42,7 +42,7 @@ async function main() {
     }
     const LKRC = await ethers.getContractFactory("LKRC", deployer);
     const d = deployer.address;
-    const lkrc = await upgradesApi.deployProxy(LKRC, [0n, d, d, d, d, d], { kind: "uups" });
+    const lkrc = await upgradesApi.deployProxy(LKRC, [0n, d, d, d, d, d, d], { kind: "uups" });
     await lkrc.waitForDeployment();
     token = await lkrc.getAddress();
     console.log(`Deployed a throwaway token for the dry run: ${token}`);

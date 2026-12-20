@@ -1,72 +1,26 @@
 import { expect } from "chai";
-import { fixture, INITIAL_SUPPLY, units } from "./helpers/fixture.js";
-import type { LKRCV2 } from "../types/ethers-contracts/index.js";
+import { units, whitelistOnly } from "./helpers/fixture.js";
 
-describe("LKRCV2 transfer whitelist", function () {
-  /** Upgrades the V1 fixture to LKRCV2, gives carol WHITELISTER_ROLE and whitelists admin and alice. */
-  async function upgradedFixture() {
-    const base = await fixture();
-    const { ethers, upgradesApi, proxyAddress, signers } = base;
-    const LKRCV2 = await ethers.getContractFactory("LKRCV2", signers.upgrader);
-    const token = (await upgradesApi.upgradeProxy(proxyAddress, LKRCV2, {
-      kind: "uups",
-      call: { fn: "initializeV2", args: [signers.carol.address, [signers.admin.address, signers.alice.address]] },
-    })) as unknown as LKRCV2;
-    return { ...base, token, asWhitelister: token.connect(signers.carol) };
+describe("LKRC transfer whitelist", function () {
+  /** The fixture with only admin and alice whitelisted. */
+  async function whitelistFixture() {
+    return whitelistOnly((s) => [s.admin, s.alice]);
   }
 
-  describe("upgrade", function () {
-    it("keeps V1 state and sets up the whitelist in the same call", async function () {
-      const { token, signers } = await upgradedFixture();
-      const { admin, alice, bob, carol, minter } = signers;
+  it("starts on, with only the accounts the whitelister added", async function () {
+    const { token, signers } = await whitelistFixture();
+    const { admin, alice, bob, whitelister } = signers;
 
-      expect(await token.version()).to.equal("2");
-      expect(await token.totalSupply()).to.equal(units(INITIAL_SUPPLY));
-      expect(await token.balanceOf(alice.address)).to.equal(units(1_000n));
-      expect(await token.hasRole(await token.MINTER_ROLE(), minter.address)).to.equal(true);
-      expect(await token.hasRole(await token.WHITELISTER_ROLE(), carol.address)).to.equal(true);
-      expect(await token.isWhitelisted(admin.address)).to.equal(true);
-      expect(await token.isWhitelisted(alice.address)).to.equal(true);
-      expect(await token.isWhitelisted(bob.address)).to.equal(false);
-    });
-
-    it("passes the storage layout check against V1", async function () {
-      const { ethers, upgradesApi, proxyAddress } = await fixture();
-      await upgradesApi.validateUpgrade(proxyAddress, await ethers.getContractFactory("LKRCV2"), { kind: "uups" });
-    });
-
-    it("runs initializeV2 only once, and only from UPGRADER_ROLE", async function () {
-      const { ethers, upgradesApi, proxyAddress, signers } = await fixture();
-      const LKRCV2 = await ethers.getContractFactory("LKRCV2", signers.upgrader);
-      const token = (await upgradesApi.upgradeProxy(proxyAddress, LKRCV2, { kind: "uups" })) as unknown as LKRCV2;
-
-      await expect(token.connect(signers.admin).initializeV2(signers.carol.address, []))
-        .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
-        .withArgs(signers.admin.address, await token.UPGRADER_ROLE());
-      await expect(token.connect(signers.upgrader).initializeV2(ethers.ZeroAddress, [])).to.be.revertedWithCustomError(
-        token,
-        "ZeroAddress",
-      );
-
-      await token.connect(signers.upgrader).initializeV2(signers.carol.address, []);
-      await expect(
-        token.connect(signers.upgrader).initializeV2(signers.carol.address, []),
-      ).to.be.revertedWithCustomError(token, "InvalidInitialization");
-    });
-
-    it("locks the implementation against direct initialization", async function () {
-      const { ethers, signers } = await fixture();
-      const impl = await (await ethers.getContractFactory("LKRCV2")).deploy();
-      await expect(impl.initializeV2(signers.alice.address, [])).to.be.revertedWithCustomError(
-        impl,
-        "InvalidInitialization",
-      );
-    });
+    expect(await token.isWhitelistEnabled()).to.equal(true);
+    expect(await token.hasRole(await token.WHITELISTER_ROLE(), whitelister.address)).to.equal(true);
+    expect(await token.isWhitelisted(admin.address)).to.equal(true);
+    expect(await token.isWhitelisted(alice.address)).to.equal(true);
+    expect(await token.isWhitelisted(bob.address)).to.equal(false);
   });
 
   describe("transfers", function () {
     it("go through when both sides are whitelisted", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { admin, alice } = signers;
 
       const before = await token.balanceOf(admin.address);
@@ -77,7 +31,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("revert when the recipient is not whitelisted", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { alice, bob } = signers;
 
       await expect(token.connect(alice).transfer(bob.address, 1n))
@@ -86,7 +40,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("revert when the sender is not whitelisted", async function () {
-      const { token, signers, asWhitelister } = await upgradedFixture();
+      const { token, signers, asWhitelister } = await whitelistFixture();
       const { alice, bob } = signers;
       await asWhitelister.addToWhitelist(bob.address);
       await token.connect(alice).transfer(bob.address, 10n);
@@ -98,7 +52,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("apply to transferFrom on from and to, not on the spender", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { admin, alice, bob } = signers;
       await token.connect(alice).approve(bob.address, 10n);
 
@@ -113,7 +67,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("still enforce the blacklist for whitelisted accounts", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { admin, alice, blacklister } = signers;
       await token.connect(blacklister).addToBlacklist(admin.address);
 
@@ -123,7 +77,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("still stop while paused", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       await token.connect(signers.pauser).pause();
 
       await expect(token.connect(signers.alice).transfer(signers.admin.address, 1n)).to.be.revertedWithCustomError(
@@ -133,7 +87,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("do not limit mints, burns or destroyBlackFunds", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { bob, minter, blacklister } = signers;
 
       await token.connect(minter).mint(bob.address, 7n);
@@ -148,7 +102,7 @@ describe("LKRCV2 transfer whitelist", function () {
 
   describe("whitelist management", function () {
     it("adds and removes single accounts with events", async function () {
-      const { token, signers, asWhitelister } = await upgradedFixture();
+      const { token, signers, asWhitelister } = await whitelistFixture();
       const { bob } = signers;
 
       await expect(asWhitelister.addToWhitelist(bob.address)).to.emit(token, "AddedToWhitelist").withArgs(bob.address);
@@ -164,7 +118,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("adds and removes arrays of accounts, skipping ones already in that state", async function () {
-      const { token, signers, asWhitelister } = await upgradedFixture();
+      const { token, signers, asWhitelister } = await whitelistFixture();
       const { alice, bob, pauser } = signers;
 
       const add = asWhitelister.addToWhitelistBatch([alice.address, bob.address, pauser.address]);
@@ -180,7 +134,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("is restricted to WHITELISTER_ROLE, including for the admin", async function () {
-      const { token, signers } = await upgradedFixture();
+      const { token, signers } = await whitelistFixture();
       const { admin, bob } = signers;
       const role = await token.WHITELISTER_ROLE();
       const asAdmin = token.connect(admin);
@@ -202,7 +156,7 @@ describe("LKRCV2 transfer whitelist", function () {
     });
 
     it("keeps working while paused", async function () {
-      const { token, signers, asWhitelister } = await upgradedFixture();
+      const { token, signers, asWhitelister } = await whitelistFixture();
       await token.connect(signers.pauser).pause();
 
       await asWhitelister.addToWhitelistBatch([signers.bob.address]);

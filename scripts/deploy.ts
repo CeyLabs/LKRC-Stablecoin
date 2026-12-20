@@ -4,7 +4,11 @@
 //
 // Configuration comes from the environment (see .env.example). Every role defaults to the
 // deployer, which is fine for a testnet. On mainnet give each role its own account and put
-// LKRC_ADMIN and LKRC_UPGRADER behind a multisig or timelock.
+// LKRC_ADMIN, LKRC_MASTER_MINTER and LKRC_UPGRADER behind a multisig or timelock.
+//
+// The token starts with no minters. Set LKRC_MINTER (and LKRC_MINTER_ALLOWANCE, in whole LKRC)
+// to configure one in the same run; that needs the deployer to be the master minter. Otherwise
+// the master minter calls configureMinter(minter, allowance) afterwards.
 import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
@@ -37,13 +41,19 @@ async function main() {
 
   const roles = {
     admin: address("LKRC_ADMIN"),
-    minter: address("LKRC_MINTER"),
+    masterMinter: address("LKRC_MASTER_MINTER"),
     pauser: address("LKRC_PAUSER"),
     blacklister: address("LKRC_BLACKLISTER"),
+    whitelister: address("LKRC_WHITELISTER"),
     upgrader: address("LKRC_UPGRADER"),
   };
   // Whole tokens. The contract multiplies by 10 ** decimals().
   const initialSupply = BigInt(process.env.LKRC_INITIAL_SUPPLY ?? "0");
+  const minter = process.env.LKRC_MINTER ? ethers.getAddress(process.env.LKRC_MINTER) : undefined;
+  const minterAllowance = BigInt(process.env.LKRC_MINTER_ALLOWANCE ?? "0");
+  if (minter !== undefined && roles.masterMinter !== deployer.address) {
+    throw new Error("LKRC_MINTER needs the deployer to be the master minter. Leave it empty and configure it later.");
+  }
 
   console.log(`Network:        ${networkName} (chain id ${chainId})`);
   console.log(`Deployer:       ${deployer.address}`);
@@ -54,7 +64,15 @@ async function main() {
   const LKRC = await ethers.getContractFactory("LKRC", deployer);
   const token = await upgradesApi.deployProxy(
     LKRC,
-    [initialSupply, roles.admin, roles.minter, roles.pauser, roles.blacklister, roles.upgrader],
+    [
+      initialSupply,
+      roles.admin,
+      roles.masterMinter,
+      roles.pauser,
+      roles.blacklister,
+      roles.whitelister,
+      roles.upgrader,
+    ],
     { kind: "uups" },
   );
   await token.waitForDeployment();
@@ -65,6 +83,13 @@ async function main() {
   console.log(`\nProxy (the token address): ${proxy}`);
   console.log(`Implementation:            ${implementation}`);
 
+  if (minter !== undefined) {
+    const lkrc = await ethers.getContractAt("LKRC", proxy, deployer);
+    const allowance = minterAllowance * 10n ** 18n;
+    await (await lkrc.configureMinter(minter, allowance)).wait();
+    console.log(`Minter:                    ${minter}, may mint ${minterAllowance} LKRC`);
+  }
+
   if (!isEphemeral(networkName)) {
     const file = await writeDeployment({
       network: networkName,
@@ -74,6 +99,7 @@ async function main() {
       contract: "LKRC",
       deployer: deployer.address,
       roles,
+      ...(minter !== undefined ? { minter, minterAllowance: minterAllowance.toString() } : {}),
       initialSupply: initialSupply.toString(),
       deployedAt: new Date().toISOString(),
     });

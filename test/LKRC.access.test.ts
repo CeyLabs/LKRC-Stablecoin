@@ -6,11 +6,14 @@ describe("LKRC initialization and access control", function () {
   describe("initialize", function () {
     async function deploy(initialSupply: bigint, roles?: string[]) {
       const { ethers, upgradesApi, signers } = await fixture();
-      const { admin, minter, pauser, blacklister, upgrader } = signers;
+      const { admin, masterMinter, pauser, blacklister, whitelister, upgrader } = signers;
       const LKRC = await ethers.getContractFactory("LKRC");
       const token = (await upgradesApi.deployProxy(
         LKRC,
-        [initialSupply, ...(roles ?? [admin, minter, pauser, blacklister, upgrader].map((s) => s.address))],
+        [
+          initialSupply,
+          ...(roles ?? [admin, masterMinter, pauser, blacklister, whitelister, upgrader].map((s) => s.address)),
+        ],
         { kind: "uups" },
       )) as unknown as LKRC;
       return { token, signers };
@@ -33,23 +36,36 @@ describe("LKRC initialization and access control", function () {
       await expect(deploy(ethers.MaxUint256 / 10n ** 18n + 1n)).to.be.revertedWithPanic(0x11);
     });
 
-    it("starts unpaused", async function () {
-      const { token } = await deploy(0n);
+    it("starts unpaused, with the whitelist on and empty, and no minters", async function () {
+      const { token, signers } = await deploy(0n);
       expect(await token.paused()).to.equal(false);
+      expect(await token.isWhitelistEnabled()).to.equal(true);
+      expect(await token.isWhitelisted(signers.admin.address)).to.equal(false);
+      expect(await token.isMinter(signers.minter.address)).to.equal(false);
+    });
+
+    it("refuses the zero address for any role", async function () {
+      const { ethers, signers, token } = await fixture();
+      for (let i = 0; i < 6; i++) {
+        const roles = Array.from({ length: 6 }, () => signers.alice.address);
+        roles[i] = ethers.ZeroAddress;
+        await expect(deploy(0n, roles)).to.be.revertedWithCustomError(token, "ZeroAddress");
+      }
     });
 
     it("accepts one account for every role", async function () {
       const { signers } = await fixture();
       const { token } = await deploy(
         0n,
-        Array.from({ length: 5 }, () => signers.alice.address),
+        Array.from({ length: 6 }, () => signers.alice.address),
       );
 
       for (const role of [
         await token.DEFAULT_ADMIN_ROLE(),
-        await token.MINTER_ROLE(),
+        await token.MASTER_MINTER_ROLE(),
         await token.PAUSER_ROLE(),
         await token.BLACKLISTER_ROLE(),
+        await token.WHITELISTER_ROLE(),
         await token.UPGRADER_ROLE(),
       ]) {
         expect(await token.hasRole(role, signers.alice.address)).to.equal(true);
@@ -63,18 +79,27 @@ describe("LKRC initialization and access control", function () {
 
       expect(await token.DEFAULT_ADMIN_ROLE()).to.equal(ethers.ZeroHash);
       expect(await token.MINTER_ROLE()).to.equal(ethers.id("MINTER_ROLE"));
+      expect(await token.MASTER_MINTER_ROLE()).to.equal(ethers.id("MASTER_MINTER_ROLE"));
+      expect(await token.WHITELISTER_ROLE()).to.equal(ethers.id("WHITELISTER_ROLE"));
       expect(await token.PAUSER_ROLE()).to.equal(ethers.id("PAUSER_ROLE"));
       expect(await token.BLACKLISTER_ROLE()).to.equal(ethers.id("BLACKLISTER_ROLE"));
       expect(await token.UPGRADER_ROLE()).to.equal(ethers.id("UPGRADER_ROLE"));
     });
 
-    it("puts every role under DEFAULT_ADMIN_ROLE", async function () {
+    it("puts MINTER_ROLE under MASTER_MINTER_ROLE and every other role under DEFAULT_ADMIN_ROLE", async function () {
       const { ethers, token } = await fixture();
 
-      for (const name of ["MINTER_ROLE", "PAUSER_ROLE", "BLACKLISTER_ROLE", "UPGRADER_ROLE"]) {
+      for (const name of [
+        "MASTER_MINTER_ROLE",
+        "PAUSER_ROLE",
+        "BLACKLISTER_ROLE",
+        "WHITELISTER_ROLE",
+        "UPGRADER_ROLE",
+      ]) {
         expect(await token.getRoleAdmin(ethers.id(name)), name).to.equal(ethers.ZeroHash);
       }
       expect(await token.getRoleAdmin(ethers.ZeroHash)).to.equal(ethers.ZeroHash);
+      expect(await token.getRoleAdmin(ethers.id("MINTER_ROLE"))).to.equal(ethers.id("MASTER_MINTER_ROLE"));
     });
 
     it("gives each account only its own role", async function () {
@@ -82,6 +107,8 @@ describe("LKRC initialization and access control", function () {
       const holders: Record<string, string> = {
         [ethers.ZeroHash]: signers.admin.address,
         [ethers.id("MINTER_ROLE")]: signers.minter.address,
+        [ethers.id("MASTER_MINTER_ROLE")]: signers.masterMinter.address,
+        [ethers.id("WHITELISTER_ROLE")]: signers.whitelister.address,
         [ethers.id("PAUSER_ROLE")]: signers.pauser.address,
         [ethers.id("BLACKLISTER_ROLE")]: signers.blacklister.address,
         [ethers.id("UPGRADER_ROLE")]: signers.upgrader.address,
@@ -123,21 +150,24 @@ describe("LKRC initialization and access control", function () {
 
     it("does not let role holders grant or revoke their own role", async function () {
       const { token, signers } = await fixture();
+      const adminRole = await token.DEFAULT_ADMIN_ROLE();
       const cases = [
-        [signers.minter, await token.MINTER_ROLE()],
-        [signers.pauser, await token.PAUSER_ROLE()],
-        [signers.blacklister, await token.BLACKLISTER_ROLE()],
-        [signers.upgrader, await token.UPGRADER_ROLE()],
+        [signers.minter, await token.MINTER_ROLE(), await token.MASTER_MINTER_ROLE()],
+        [signers.masterMinter, await token.MASTER_MINTER_ROLE(), adminRole],
+        [signers.pauser, await token.PAUSER_ROLE(), adminRole],
+        [signers.blacklister, await token.BLACKLISTER_ROLE(), adminRole],
+        [signers.whitelister, await token.WHITELISTER_ROLE(), adminRole],
+        [signers.upgrader, await token.UPGRADER_ROLE(), adminRole],
       ] as const;
 
-      for (const [holder, role] of cases) {
+      for (const [holder, role, roleAdmin] of cases) {
         for (const tx of [
           token.connect(holder).grantRole(role, signers.alice.address),
           token.connect(holder).revokeRole(role, holder.address),
         ]) {
           await expect(tx)
             .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
-            .withArgs(holder.address, await token.DEFAULT_ADMIN_ROLE());
+            .withArgs(holder.address, roleAdmin);
         }
       }
     });
@@ -165,17 +195,17 @@ describe("LKRC initialization and access control", function () {
       const { token, signers } = await fixture();
       const { admin, carol, alice } = signers;
       const adminRole = await token.DEFAULT_ADMIN_ROLE();
-      const minterRole = await token.MINTER_ROLE();
+      const pauserRole = await token.PAUSER_ROLE();
 
       await token.connect(admin).grantRole(adminRole, carol.address);
       await token.connect(carol).revokeRole(adminRole, admin.address);
 
-      await expect(token.connect(admin).grantRole(minterRole, alice.address)).to.be.revertedWithCustomError(
+      await expect(token.connect(admin).grantRole(pauserRole, alice.address)).to.be.revertedWithCustomError(
         token,
         "AccessControlUnauthorizedAccount",
       );
-      await token.connect(carol).grantRole(minterRole, alice.address);
-      expect(await token.hasRole(minterRole, alice.address)).to.equal(true);
+      await token.connect(carol).grantRole(pauserRole, alice.address);
+      expect(await token.hasRole(pauserRole, alice.address)).to.equal(true);
     });
 
     it("freezes role management for good once the last admin renounces", async function () {
@@ -198,7 +228,7 @@ describe("LKRC initialization and access control", function () {
   it("rejects every caller except the role holder, for every privileged function", async function () {
     const { ethers, token, signers } = await fixture();
     const target = signers.alice.address;
-    const { minter, pauser, blacklister, upgrader } = signers;
+    const { minter, masterMinter, pauser, blacklister, whitelister, upgrader, admin } = signers;
 
     const cases: [string, string, string, (t: LKRC) => Promise<unknown>][] = [
       ["mint", "MINTER_ROLE", minter.address, (t) => t.mint(target, 1n)],
@@ -210,6 +240,13 @@ describe("LKRC initialization and access control", function () {
       ["addToBlacklistBatch", "BLACKLISTER_ROLE", blacklister.address, (t) => t.addToBlacklistBatch([target])],
       ["removeFromBlacklistBatch", "BLACKLISTER_ROLE", blacklister.address, (t) => t.removeFromBlacklistBatch([])],
       ["destroyBlackFunds", "BLACKLISTER_ROLE", blacklister.address, (t) => t.destroyBlackFunds(target)],
+      ["configureMinter", "MASTER_MINTER_ROLE", masterMinter.address, (t) => t.configureMinter(target, 1n)],
+      ["removeMinter", "MASTER_MINTER_ROLE", masterMinter.address, (t) => t.removeMinter(minter.address)],
+      ["addToWhitelist", "WHITELISTER_ROLE", whitelister.address, (t) => t.addToWhitelist(target)],
+      ["removeFromWhitelist", "WHITELISTER_ROLE", whitelister.address, (t) => t.removeFromWhitelist(target)],
+      ["addToWhitelistBatch", "WHITELISTER_ROLE", whitelister.address, (t) => t.addToWhitelistBatch([target])],
+      ["removeFromWhitelistBatch", "WHITELISTER_ROLE", whitelister.address, (t) => t.removeFromWhitelistBatch([])],
+      ["setWhitelistEnabled", "DEFAULT_ADMIN_ROLE", admin.address, (t) => t.setWhitelistEnabled(false)],
       ["upgradeToAndCall", "UPGRADER_ROLE", upgrader.address, (t) => t.upgradeToAndCall(target, "0x")],
     ];
 
@@ -218,12 +255,14 @@ describe("LKRC initialization and access control", function () {
         if (signer.address === holder) continue;
         await expect(call(token.connect(signer)), `${who} calling ${name}`)
           .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
-          .withArgs(signer.address, ethers.id(role));
+          .withArgs(signer.address, role === "DEFAULT_ADMIN_ROLE" ? ethers.ZeroHash : ethers.id(role));
       }
     }
 
     expect(await token.totalSupply()).to.equal(units(INITIAL_SUPPLY));
     expect(await token.paused()).to.equal(false);
     expect(await token.isBlacklisted(target)).to.equal(false);
+    expect(await token.isWhitelisted(target)).to.equal(true);
+    expect(await token.isWhitelistEnabled()).to.equal(true);
   });
 });

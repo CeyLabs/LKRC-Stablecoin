@@ -184,6 +184,7 @@ describe("LKRC ERC20 behaviour", function () {
       const { ethers, token, signers } = await fixture();
       const { minter, bob } = signers;
       const headroom = ethers.MaxUint256 - (await token.totalSupply());
+      await token.connect(signers.masterMinter).configureMinter(minter.address, ethers.MaxUint256);
 
       await expect(token.connect(minter).mint(bob.address, headroom + 1n)).to.be.revertedWithPanic(PANIC_OVERFLOW);
       await token.connect(minter).mint(bob.address, headroom);
