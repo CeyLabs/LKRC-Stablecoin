@@ -320,10 +320,6 @@ contract LKRC is
         emit DestroyedBlackFunds(blackListedUser, dirtyFunds);
     }
 
-    function blacklist(address account) external view returns (bool) {
-        return _getLKRCStorage().blacklisted[account];
-    }
-
     function isBlacklisted(address account) external view returns (bool) {
         return _getLKRCStorage().blacklisted[account];
     }

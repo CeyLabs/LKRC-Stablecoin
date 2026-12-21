@@ -92,7 +92,7 @@ All state-changing functions need `BLACKLISTER_ROLE`.
 | `addToBlacklistBatch(accounts)` | Lists each account, skipping ones already listed |
 | `removeFromBlacklistBatch(accounts)` | Unlists each account, skipping ones not listed |
 | `destroyBlackFunds(blackListedUser)` | Burns the whole balance of a blacklisted account. Emits `DestroyedBlackFunds`. |
-| `isBlacklisted(account)`, `blacklist(account)` | Whether the account is listed |
+| `isBlacklisted(account)` | Whether the account is listed |
 
 ### Whitelist
 

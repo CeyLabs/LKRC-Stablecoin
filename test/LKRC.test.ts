@@ -203,7 +203,6 @@ describe("LKRC", function () {
         .to.emit(token, "AddedToBlacklist")
         .withArgs(alice.address);
       expect(await token.isBlacklisted(alice.address)).to.equal(true);
-      expect(await token.blacklist(alice.address)).to.equal(true);
       await expect(asBlacklister.addToBlacklist(alice.address))
         .to.be.revertedWithCustomError(token, "AccountAlreadyBlacklisted")
         .withArgs(alice.address);
