@@ -12,6 +12,9 @@ const PERMIT = {
   ],
 };
 
+// The token also has overloads that take the signature as bytes, so these name the `v`, `r`, `s` ones.
+const PERMIT_VRS = "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)";
+
 describe("LKRC permit", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
@@ -76,7 +79,7 @@ describe("LKRC permit", function () {
       const { alice, bob, carol } = signers;
       const p = await sign(alice, bob.address, units(50n));
 
-      await expect(token.connect(carol).permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
+      await expect(token.connect(carol)[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
         .to.emit(token, "Approval")
         .withArgs(alice.address, bob.address, units(50n));
       expect(await token.allowance(alice.address, bob.address)).to.equal(units(50n));
@@ -92,7 +95,7 @@ describe("LKRC permit", function () {
       expect(await ethers.provider.getBalance(holder.address)).to.equal(0n);
 
       const p = await sign(holder, bob.address, units(10n));
-      await token.connect(bob).permit(holder.address, bob.address, units(10n), p.deadline, p.v, p.r, p.s);
+      await token.connect(bob)[PERMIT_VRS](holder.address, bob.address, units(10n), p.deadline, p.v, p.r, p.s);
       await token.connect(bob).transferFrom(holder.address, admin.address, units(10n));
 
       expect(await token.balanceOf(holder.address)).to.equal(0n);
@@ -103,10 +106,10 @@ describe("LKRC permit", function () {
       const { token, sign, signers } = await permitFixture();
       const { alice, bob } = signers;
       const p = await sign(alice, bob.address, units(50n));
-      await token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s);
+      await token[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s);
 
       await expect(
-        token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s),
+        token[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s),
       ).to.be.revertedWithCustomError(token, "ERC2612InvalidSigner");
     });
 
@@ -116,7 +119,7 @@ describe("LKRC permit", function () {
       const deadline = (await latest()) - 1n;
       const p = await sign(alice, bob.address, units(50n), { deadline });
 
-      await expect(token.permit(alice.address, bob.address, units(50n), deadline, p.v, p.r, p.s))
+      await expect(token[PERMIT_VRS](alice.address, bob.address, units(50n), deadline, p.v, p.r, p.s))
         .to.be.revertedWithCustomError(token, "ERC2612ExpiredSignature")
         .withArgs(deadline);
     });
@@ -127,17 +130,25 @@ describe("LKRC permit", function () {
 
       const forged = await sign(bob, bob.address, units(50n), { nonce: 0n });
       await expect(
-        token.permit(alice.address, bob.address, units(50n), forged.deadline, forged.v, forged.r, forged.s),
+        token[PERMIT_VRS](alice.address, bob.address, units(50n), forged.deadline, forged.v, forged.r, forged.s),
       ).to.be.revertedWithCustomError(token, "ERC2612InvalidSigner");
 
       const p = await sign(alice, bob.address, units(50n));
       await expect(
-        token.permit(alice.address, bob.address, units(500n), p.deadline, p.v, p.r, p.s),
+        token[PERMIT_VRS](alice.address, bob.address, units(500n), p.deadline, p.v, p.r, p.s),
       ).to.be.revertedWithCustomError(token, "ERC2612InvalidSigner");
 
       const elsewhere = await sign(alice, bob.address, units(50n), { domain: { ...domain, chainId: 1n } });
       await expect(
-        token.permit(alice.address, bob.address, units(50n), elsewhere.deadline, elsewhere.v, elsewhere.r, elsewhere.s),
+        token[PERMIT_VRS](
+          alice.address,
+          bob.address,
+          units(50n),
+          elsewhere.deadline,
+          elsewhere.v,
+          elsewhere.r,
+          elsewhere.s,
+        ),
       ).to.be.revertedWithCustomError(token, "ERC2612InvalidSigner");
       expect(await token.allowance(alice.address, bob.address)).to.equal(0n);
     });
@@ -148,7 +159,7 @@ describe("LKRC permit", function () {
 
       const p = await sign(alice, bob.address, units(50n));
       await token.connect(blacklister).addToBlacklist(bob.address);
-      await expect(token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
+      await expect(token[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
         .to.be.revertedWithCustomError(token, "AccountBlacklisted")
         .withArgs(bob.address);
       await expect(token.connect(alice).approve(bob.address, 1n))
@@ -157,7 +168,7 @@ describe("LKRC permit", function () {
 
       await token.connect(blacklister).removeFromBlacklist(bob.address);
       await token.connect(blacklister).addToBlacklist(alice.address);
-      await expect(token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
+      await expect(token[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s))
         .to.be.revertedWithCustomError(token, "AccountBlacklisted")
         .withArgs(alice.address);
     });
@@ -167,7 +178,7 @@ describe("LKRC permit", function () {
       const { alice, bob, pauser } = signers;
       const stranger = ethers.Wallet.createRandom().address;
       const p = await sign(alice, bob.address, units(50n));
-      await token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s);
+      await token[PERMIT_VRS](alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s);
 
       await expect(token.connect(bob).transferFrom(alice.address, stranger, units(1n)))
         .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")

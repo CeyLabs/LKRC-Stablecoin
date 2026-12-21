@@ -38,11 +38,12 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 | Error | Cause | Resolution |
 | --- | --- | --- |
 | `ERC2612ExpiredSignature(deadline)` | A `permit` submitted after its deadline. | Sign a new permit. |
-| `ERC2612InvalidSigner(signer, owner)` | The `permit` signature does not recover to `owner`: a changed field, the wrong nonce, the wrong chain or contract, or a smart account (permit accepts ECDSA only). | Sign again with `nonces(owner)` and the token's domain. A smart account calls `approve` directly. |
+| `ERC2612InvalidSigner(signer, owner)` | The `permit` signature does not recover to `owner`: a changed field, the wrong nonce, the wrong chain or contract, or a smart account (the `v, r, s` permit accepts ECDSA only). | Sign again with `nonces(owner)` and the token's domain. A smart account uses the `bytes signature` permit, or calls `approve` directly. |
+| `InvalidPermitSignature(owner)` | The `bytes signature` permit was not accepted: a changed field, the wrong nonce, the wrong chain or contract, the wrong signer, or a smart account's ERC-1271 check rejected it. | Sign again with `nonces(owner)` and the token's domain. |
 | `AuthorizationNotYetValid(validAfter)` | An EIP-3009 authorization submitted at or before `validAfter`. | Wait until after `validAfter`. |
 | `AuthorizationExpired(validBefore)` | Submitted at or after `validBefore`. | Sign a new authorization. |
 | `AuthorizationAlreadyUsed(authorizer, nonce)` | The nonce was used or cancelled. | Sign with a fresh random nonce. Check `authorizationState(authorizer, nonce)`. |
-| `InvalidAuthorizationSignature()` | The EIP-3009 signature does not match the message, or a smart account's ERC-1271 check rejected it. | Check every field, the type hash and the domain. Smart account signatures must be 65 bytes here. |
+| `InvalidAuthorizationSignature()` | The EIP-3009 signature does not match the message, or a smart account's ERC-1271 check rejected it. | Check every field, the type hash and the domain. A smart account signature longer than 65 bytes needs the `bytes signature` form. |
 | `CallerNotPayee(caller, payee)` | `receiveWithAuthorization` called by someone other than `to`. | The payee submits it, or use `transferWithAuthorization`. |
 
 ## LKRCSpender errors

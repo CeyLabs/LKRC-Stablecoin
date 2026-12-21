@@ -42,6 +42,9 @@ const SPEND = {
   ],
 };
 
+// The token also has overloads that take the signature as bytes, so these name the `v`, `r`, `s` ones.
+const PERMIT_VRS = "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)";
+
 describe("LKRCSpender delegations by signature", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
@@ -550,7 +553,7 @@ describe("LKRCSpender delegations by signature", function () {
       // The relayer (a platform executor) submits both and spends.
       await token
         .connect(executor)
-        .permit(holder.address, spenderAddress, ethers.MaxUint256, deadline, permit.v, permit.r, permit.s);
+        [PERMIT_VRS](holder.address, spenderAddress, ethers.MaxUint256, deadline, permit.v, permit.r, permit.s);
       await spender.connect(executor).createDelegationBySig(req, created.deadline, created.signature);
       await expect(spender.connect(executor).spend(1n, holder.address, bob.address, units(40n), REF))
         .to.emit(spender, "Spent")

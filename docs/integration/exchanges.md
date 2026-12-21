@@ -157,8 +157,8 @@ To catch up after downtime, query past events with `token.queryFilter(token.filt
 
 LKRC supports two ways for a holder to act without holding gas. Both need a relayer to submit the signed message, and both follow the same transfer rules.
 
-- **`permit`** (EIP-2612): the holder signs an approval. ECDSA signatures only, so smart accounts call `approve` directly.
-- **`transferWithAuthorization` and `receiveWithAuthorization`** (EIP-3009): the holder signs one transfer with a random nonce and a validity window. A contract that pulls a payment should use `receiveWithAuthorization`, which only the payee can submit.
+- **`permit`** (EIP-2612): the holder signs an approval. The `v, r, s` form takes ECDSA signatures only. The `bytes signature` form also takes a smart account's ERC-1271 signature of any length.
+- **`transferWithAuthorization` and `receiveWithAuthorization`** (EIP-3009): the holder signs one transfer with a random nonce and a validity window. A contract that pulls a payment should use `receiveWithAuthorization`, which only the payee can submit. Each has a `bytes signature` form for smart accounts whose signatures are longer than 65 bytes. An EOA that has delegated to code under EIP-7702 counts as an account with code in every function that takes `bytes`, and in the `v, r, s` EIP-3009 functions: its signature is then checked by that code through ERC-1271, not against its own key. Only the `v, r, s` `permit` still checks the key directly. Since both forms share a name, select one by its full signature.
 
 The signing domain is name `LKRC Token`, version `1`, the chain id and the token proxy address. See the [API Reference](../reference/api.md) for the type strings.
 

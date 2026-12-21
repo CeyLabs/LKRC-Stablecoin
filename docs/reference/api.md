@@ -104,7 +104,11 @@ The list is kept while the rule is off and can still be edited, so switching it 
 
 Sets `owner`'s allowance for `spender` from `owner`'s ECDSA signature. Anyone may submit it. Reverts when `owner` or `spender` is blacklisted, when the deadline has passed (`ERC2612ExpiredSignature`) or when the signature does not match (`ERC2612InvalidSigner`).
 
-`nonces(owner)` returns the next permit nonce and `DOMAIN_SEPARATOR()` the signing domain: name `LKRC Token`, version `1`, the chain id and the proxy address.
+#### `permit(address owner, address spender, uint256 value, uint256 deadline, bytes signature)`
+
+The same, with the signature as bytes of any length. An account without code signs with ECDSA (65 bytes: `r`, `s`, `v`). An account with code is asked through ERC-1271, so Safes and passkey wallets can use it. It signs the same message and uses the same nonce as the `v, r, s` version. Reverts with `InvalidPermitSignature(owner)` when the signature is not accepted.
+
+`PERMIT_TYPEHASH` is the hash of `Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)`. `nonces(owner)` returns the next permit nonce and `DOMAIN_SEPARATOR()` the signing domain: name `LKRC Token`, version `1`, the chain id and the proxy address.
 
 ### EIP-3009 authorizations
 
@@ -117,7 +121,11 @@ Typed data for all three functions is signed under the same domain as `permit`. 
 | `cancelAuthorization(authorizer, nonce, v, r, s)` | Anyone | Marks an unused nonce as used. Works while paused. |
 | `authorizationState(authorizer, nonce)` | Anyone | Whether the nonce was used or cancelled |
 
-An authorization is valid only while `validAfter < block.timestamp < validBefore`, and works once. The transfer follows the transfer rule, and a transfer that fails leaves the nonce unused. Signatures may come from an EOA, or from a smart account through ERC-1271 when its signature is 65 bytes.
+An authorization is valid only while `validAfter < block.timestamp < validBefore`, and works once. The transfer follows the transfer rule, and a transfer that fails leaves the nonce unused. Each of the three functions also exists with `bytes signature` in place of `v, r, s`, for example `transferWithAuthorization(from, to, value, validAfter, validBefore, nonce, signature)`. Both forms sign the same message and share the same nonces. Signatures may come from an EOA or from a smart account through ERC-1271. A smart account signature of 65 bytes fits either form, and a longer one needs the `bytes signature` form.
+
+An EOA that has delegated to code under EIP-7702 counts as an account with code in every function that takes `bytes`, and in the `v, r, s` EIP-3009 functions: its signature is then checked by that code through ERC-1271, not against its own key. Only the `v, r, s` `permit` still checks the key directly.
+
+Both forms of a function share a name, so select one by its full signature, for example `token["permit(address,address,uint256,uint256,bytes)"](...)` in ethers.
 
 Type strings:
 

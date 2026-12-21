@@ -97,8 +97,8 @@ Minting follows the model USDC uses. `MASTER_MINTER_ROLE` calls `configureMinter
 
 | Standard | Functions | Nonce | Signature types |
 | --- | --- | --- | --- |
-| EIP-2612 | `permit` | Sequential, `nonces(owner)` | ECDSA |
-| EIP-3009 | `transferWithAuthorization`, `receiveWithAuthorization`, `cancelAuthorization` | Random 32 bytes chosen by the holder | ECDSA, or ERC-1271 with a 65 byte signature |
+| EIP-2612 | `permit` | Sequential, `nonces(owner)` | ECDSA with `v, r, s`. ECDSA or ERC-1271 of any length with `bytes signature` |
+| EIP-3009 | `transferWithAuthorization`, `receiveWithAuthorization`, `cancelAuthorization` | Random 32 bytes chosen by the holder | ECDSA, or ERC-1271 with a 65 byte signature, with `v, r, s`. ECDSA or ERC-1271 of any length with `bytes signature` |
 
 The EIP-712 domain is `name = "LKRC Token"`, `version = "1"`, the chain id and the proxy address.
 
