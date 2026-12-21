@@ -6,7 +6,7 @@ LKRC is deployed as an upgradeable UUPS proxy. The [README](../README.md) is the
 - [Build, test and lint](../README.md#build-test-and-lint)
 - [Deploying to Base Sepolia](../README.md#deploying-to-base-sepolia), including the environment file, verification and a smoke test
 - [Upgrading](../README.md#upgrading) and the storage rules a new version has to follow
-- [Roles](../README.md#roles) and [what changed from the non-upgradeable version](../README.md#what-changed-from-the-non-upgradeable-version)
+- [Roles](../README.md#roles) and [delegated spending with LKRCSpender](../README.md#delegated-spending-lkrcspender)
 
 ## Quick start
 
@@ -28,8 +28,9 @@ import hre from "hardhat";
 const { ethers } = await hre.network.create("baseSepolia");
 const token = await ethers.getContractAt("LKRC", "<PROXY_ADDRESS>");
 
-await token.mint("<RECIPIENT>", ethers.parseEther("1000")); // needs MINTER_ROLE
+await token.configureMinter("<MINTER>", ethers.parseEther("1000000")); // needs MASTER_MINTER_ROLE
+await token.addToWhitelist("<RECIPIENT>"); // needs WHITELISTER_ROLE
+await token.mint("<RECIPIENT>", ethers.parseEther("1000")); // needs MINTER_ROLE and a whitelisted recipient
 await token.pause(); // needs PAUSER_ROLE
 await token.addToBlacklist("<ACCOUNT>"); // needs BLACKLISTER_ROLE
-await token.grantRole(await token.MINTER_ROLE(), "<NEW_MINTER>"); // needs DEFAULT_ADMIN_ROLE
 ```

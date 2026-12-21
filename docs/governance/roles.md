@@ -71,6 +71,4 @@ The parties below take part in running LKRC. Their responsibilities are carried 
 
 **Legend:** **R** = Responsible, **A** = Accountable, **C** = Consulted, **I** = Informed.
 
-## Planned, not implemented
-
-Earlier versions of this page described a `GovernanceCouncil` contract with a 7-of-10 threshold, a `MintingController` requiring partner and custodian signatures for large mints, and an `AuditRegistry` for on-chain audit votes. None of these contracts exist in this repository. If they are built, they would hold the roles above in place of plain multisigs. Until then, treat any such control as process, and see [processes.md](processes.md) for the target workflows.
+See [Governance Processes](processes.md) for the workflows these parties follow.

@@ -641,8 +641,10 @@ LKRC-Lightpaper.md                  Project lightpaper
 - [Architecture: Contract Components](docs/architecture/contract-components.md)
 - [Operations: Token Lifecycle](docs/operations/token-lifecycle.md)
 - [Compliance: Security Controls](docs/compliance/security-controls.md)
-
-Parts of `docs/` were written for the earlier single-owner, non-upgradeable contract. Where they disagree with this README or the contract source, this README and the source are correct.
+- [Reference: API](docs/reference/api.md) and [Errors](docs/reference/errors.md)
+- [Integration: Exchanges and dApps](docs/integration/exchanges.md)
+- [Governance: Roles](docs/governance/roles.md) and [Processes](docs/governance/processes.md)
+- [Security: Audit Checklist](docs/security/audit-checklist.md)
 
 ### Persona-Specific Use Cases
 

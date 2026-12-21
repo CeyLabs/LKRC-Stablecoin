@@ -1,172 +1,132 @@
 # LKRC Stablecoin Documentation
 
-> **Note:** LKRC is now an upgradeable UUPS proxy with separate minter, pauser, blacklister and upgrader roles. Pages in this folder that describe a single owner, a constructor or revert strings predate that change. The [README](../README.md) and [`contracts/LKRC.sol`](../contracts/LKRC.sol) are the source of truth.
+LKRC is a Sri Lankan Rupee stablecoin: an ERC20 token with capped, role based minting, a pause, a blacklist, a transfer whitelist, and gasless approvals and payments by signature. LKRCSpender adds delegated, rate limited spending on top of it. Both are deployed behind upgradeable proxies and aimed mainly at Base.
 
-LKRC Stablecoin is an Ethereum-based ERC20 token that adds operational controls for compliant, enterprise-grade usage. This documentation set helps engineers, operators, and auditors understand how the contract is structured and how to manage it safely.
+The [README](../README.md) is the most detailed reference for behaviour, deployment and upgrades. The pages here organise the same material by audience.
 
-## Quick Start
+## Quick start
 
-New to LKRC? Start here:
+1. **[Getting Started](getting-started.md)**: setup, compilation, testing and deployment
+2. **[Contract Components](architecture/contract-components.md)**: how the two contracts are built
+3. **[API Reference](reference/api.md)**: every function, event and role
 
-1. **[Getting Started](getting-started.md)** - Setup, compilation, testing, and deployment
-2. **[Architecture Overview](architecture/contract-components.md)** - Understand the contract structure
-3. **[API Reference](reference/api.md)** - Complete function documentation
+## Documentation sections
 
-## Documentation Sections
+### For developers
 
-### For Developers
+- **[Getting Started](getting-started.md)**: installation, compilation, testing and deployment
+- **[Contract Components](architecture/contract-components.md)**: inheritance, storage, the transfer rule, roles and events
+- **[API Reference](reference/api.md)**: functions, parameters, roles and events for the token and the spender
+- **[Error Reference](reference/errors.md)**: every custom error, its cause and its resolution
 
-- **[Getting Started](getting-started.md)** - Installation, compilation, testing, and deployment guide
-- **[Architecture: Contract Components](architecture/contract-components.md)** - Smart contract modules, inheritance layout, control flows, and events
-- **[API Reference](reference/api.md)** - Complete function reference with parameters, modifiers, events, and gas costs
-- **[Error Reference](reference/errors.md)** - Troubleshooting guide with common errors and solutions
+### For operators
 
-### For Operators
+- **[Token Lifecycle Operations](operations/token-lifecycle.md)**: minter setup, minting, burning, whitelist, blacklist, pause, role changes and an incident runbook
+- **[Security Controls](compliance/security-controls.md)**: the controls each contract provides and the risks that remain with the operator
+- **[Governance Roles](governance/roles.md)**: the roles the contracts enforce and who should hold them
+- **[Governance Processes](governance/processes.md)**: target workflows for partners, mints, incidents and audits
 
-- **[Operations: Token Lifecycle](operations/token-lifecycle.md)** - Procedures for minting, burning, pausing, blacklist management, and gas optimization
-- **[Compliance: Security Controls](compliance/security-controls.md)** - Governance tooling, enforcement features, attack vectors, and mitigations
+### For integrators
 
-### For Integrators
+- **[Exchange and dApp Integration](integration/exchanges.md)**: whitelist handling, deposits, withdrawals, error handling, monitoring and delegated payments
 
-- **[Exchange and dApp Integration](integration/exchanges.md)** - Complete integration guide with code examples, event monitoring, and best practices
+### For auditors
 
-### For Auditors
+- **[Security Audit Checklist](security/audit-checklist.md)**: what to verify in both contracts
 
-- **[Security Audit Checklist](security/audit-checklist.md)** - Comprehensive security considerations, attack vectors, testing requirements, and audit points
+### Use cases
 
-### Use Cases & Personas
+- **[Stablecoin Issuer Journey](use-cases/stablecoin-issuer.md)**: deployment, issuance, redemption and compliance actions
+- **[Bank Integration Playbook](use-cases/bank-integration.md)**: fiat on and off ramps and settlement
+- **[Enterprise Treasury Runbook](use-cases/enterprise-treasury.md)**: liquidity management and on-chain payments
 
-- **[Stablecoin Issuer Journey](use-cases/stablecoin-issuer.md)** - Day-to-day operations for entities governing reserves, managing issuance, and enforcing compliance controls
-- **[Bank Integration Playbook](use-cases/bank-integration.md)** - How commercial banks provide fiat on/off ramps and settlement services with LKRC
-- **[Enterprise Treasury Runbook](use-cases/enterprise-treasury.md)** - Corporate treasury workflows for liquidity management, on-chain payments, and risk mitigation
+## Quick reference
 
-## Quick Reference
+### Contracts
 
-### Contract Information
+| | LKRC | LKRCSpender |
+| --- | --- | --- |
+| Purpose | The token | Delegated and signed spending of the token |
+| Source | [`contracts/LKRC.sol`](../contracts/LKRC.sol) | [`contracts/LKRCSpender.sol`](../contracts/LKRCSpender.sol) |
+| Proxy | ERC1967, UUPS | ERC1967, UUPS |
+| Access | Roles (`AccessControl`) | Roles (`AccessControl`) |
 
 - **Symbol**: `LKRC`
 - **Decimals**: `18`
-- **Network**: Ethereum-compatible EVM chains
+- **Solidity**: `0.8.28`
+- **Dependencies**: OpenZeppelin Contracts and Contracts Upgradeable 5.x
 - **License**: MIT
-- **Solidity Version**: ^0.8.19
-- **Dependencies**: OpenZeppelin Contracts v5.0.0+
 
-### Key Features
+### Key features
 
-- ✅ ERC20 standard compliance
-- ✅ Pausable transfers for emergency response
-- ✅ Blacklist enforcement for regulatory compliance
-- ✅ Owner-controlled minting and burning
-- ✅ Batch operations for gas efficiency
-- ✅ Reentrancy protection
-- ✅ Battle-tested OpenZeppelin base contracts
+- ERC20 with EIP-2612 `permit` and EIP-3009 transfer authorizations
+- Minting capped per minter by an allowance the master minter sets
+- Pause, blacklist with `destroyBlackFunds`, and a transfer whitelist the admin can switch off
+- Separate roles for admin, master minter, minter, pauser, blacklister, whitelister and upgrader
+- Delegated spending with per-spend and per-period limits, and single payments by signature
+- Upgradeable through UUPS with ERC-7201 namespaced storage
 
-### Core Functions
+### Core functions
 
-| Category | Functions |
-|----------|-----------|
-| **Token Operations** | `transfer()`, `transferFrom()`, `approve()`, `balanceOf()` |
-| **Minting & Burning** | `mint()`, `burn()` |
-| **Pause Control** | `pause()`, `unpause()` |
-| **Blacklist** | `addToBlacklist()`, `removeFromBlacklist()`, `addToBlacklistBatch()`, `removeFromBlacklistBatch()`, `destroyBlackFunds()` |
-| **Ownership** | `transferOwnership()`, `renounceOwnership()` |
+| Area | Functions |
+| --- | --- |
+| Token operations | `transfer`, `transferFrom`, `approve`, `balanceOf` |
+| Minting | `mint`, `burn`, `configureMinter`, `removeMinter` |
+| Pause | `pause`, `unpause` |
+| Blacklist | `addToBlacklist`, `removeFromBlacklist`, their batch versions, `destroyBlackFunds` |
+| Whitelist | `addToWhitelist`, `removeFromWhitelist`, their batch versions, `setWhitelistEnabled` |
+| Signatures | `permit`, `transferWithAuthorization`, `receiveWithAuthorization`, `cancelAuthorization` |
+| Roles and upgrades | `grantRole`, `revokeRole`, `renounceRole`, `upgradeToAndCall` |
+| Spender | `createDelegation`, `revokeDelegation`, `spend`, `spendBySig` and the `BySig` variants |
 
-### Important Events
+## Common tasks
 
-- `Transfer` - Token transfers, mints, and burns
-- `Approval` - Allowance changes
-- `AddedToBlacklist` / `RemovedFromBlacklist` - Compliance actions
-- `DestroyedBlackFunds` - Fund seizures
-- `Paused` / `Unpaused` - Emergency controls
-- `OwnershipTransferred` - Governance changes
+### Build, test and deploy
 
-## Common Tasks
-
-### Deploy the Contract
 ```bash
-npm install
-npx hardhat compile
-npx hardhat run scripts/deploy.js --network sepolia
-```
-See [Getting Started](getting-started.md) for details.
-
-### Mint Tokens
-```javascript
-await lkrc.mint(recipientAddress, ethers.parseEther("1000"));
+npm ci
+npm run build
+npm test
+npm run deploy:base-sepolia
+npm run deploy-spender:base-sepolia
 ```
 
-### Manage Blacklist
-```javascript
-// Single address
-await lkrc.addToBlacklist(address);
+See [Getting Started](getting-started.md) and the README for configuration.
 
-// Multiple addresses (more gas efficient)
-await lkrc.addToBlacklistBatch([address1, address2, address3]);
+### Set up a minter and mint
+
+```javascript
+await token.connect(masterMinter).configureMinter(minter.address, ethers.parseUnits("1000000", 18));
+await token.connect(whitelister).addToWhitelist(recipient);
+await token.connect(minter).mint(recipient, ethers.parseUnits("1000", 18));
 ```
 
-### Emergency Pause
+### Manage the lists
+
 ```javascript
-await lkrc.pause();
+await token.connect(whitelister).addToWhitelistBatch([address1, address2]);
+await token.connect(blacklister).addToBlacklist(address3);
+```
+
+### Emergency pause
+
+```javascript
+await token.connect(pauser).pause();
 // Later, when resolved:
-await lkrc.unpause();
+await token.connect(pauser).unpause();
 ```
 
-## Architecture Overview
+## Security considerations
 
-```mermaid
-graph TD
-    LKRC[LKRC Stablecoin]
-    ERC20[ERC20]
-    Ownable[Ownable]
-    Pausable[Pausable]
-    ReentrancyGuard[ReentrancyGuard]
+- **One rule for every transfer.** Pause, blacklist and whitelist are enforced in a single internal function that every token movement passes through.
+- **Roles, not an owner.** Each privileged function needs a specific role. `DEFAULT_ADMIN_ROLE` can grant itself the others, so it must be protected like the most powerful of them.
+- **Upgrades change everything.** A new implementation can alter any rule. Hold `UPGRADER_ROLE` and `DEFAULT_ADMIN_ROLE` in a multisig, with upgrades behind a timelock.
+- **Capped minting.** A minter is limited by its allowance.
+- **Signatures are single use.** Every signed message is bound to the chain, the proxy address and a nonce.
 
-    LKRC --> ERC20
-    LKRC --> Ownable
-    LKRC --> Pausable
-    LKRC --> ReentrancyGuard
-```
+Before mainnet: assign every role to its intended holder and verify with `hasRole`, set up event monitoring, and complete an independent audit of the commit being deployed. See the [Security Audit Checklist](security/audit-checklist.md).
 
-The contract inherits from four OpenZeppelin contracts:
-- **ERC20** - Standard token functionality
-- **Ownable** - Access control for admin functions
-- **Pausable** - Emergency circuit breaker
-- **ReentrancyGuard** - Attack prevention
-
-## Security Considerations
-
-LKRC implements multiple security layers:
-
-1. **Reentrancy Protection** - All state-changing functions use `nonReentrant` modifier
-2. **Access Control** - Admin functions restricted to owner via `onlyOwner` modifier
-3. **Pause Mechanism** - Emergency stop for all transfers and operations
-4. **Blacklist Enforcement** - Compliance checks on all token movements
-5. **Battle-Tested Base** - Uses OpenZeppelin contracts with proven security track record
-
-**Recommended for Production:**
-- Use multi-signature wallet (3-of-5 or 4-of-7) for owner address
-- Implement timelock for critical operations (24-48 hours)
-- Set up comprehensive event monitoring
-- Complete external security audit before mainnet deployment
-
-See [Security Audit Checklist](security/audit-checklist.md) for comprehensive security review.
-
-## Gas Optimization
-
-LKRC includes gas-efficient batch operations:
-
-| Operation | Gas Cost | Batch Savings |
-|-----------|----------|---------------|
-| Single blacklist add | ~45,000 gas | - |
-| Batch blacklist add (10 addresses) | ~225,000 gas | ~50% savings |
-| Single blacklist remove | ~30,000 gas | - |
-| Batch blacklist remove (10 addresses) | ~175,000 gas | ~42% savings |
-
-See [Token Lifecycle Operations](operations/token-lifecycle.md) for detailed gas optimization strategies.
-
-## Support and Resources
-
-### Documentation Map
+## Documentation map
 
 ```
 docs/
@@ -178,6 +138,9 @@ docs/
 │   └── token-lifecycle.md
 ├── compliance/
 │   └── security-controls.md
+├── governance/
+│   ├── roles.md
+│   └── processes.md
 ├── reference/
 │   ├── api.md
 │   └── errors.md
@@ -191,29 +154,9 @@ docs/
     └── enterprise-treasury.md
 ```
 
-### External Resources
+## External resources
 
-- **Contract Source**: See `contracts/LKRC.sol`
-- **OpenZeppelin Docs**: https://docs.openzeppelin.com/contracts/5.x/
-- **Ethereum Development**: https://ethereum.org/developers
-- **Hardhat Documentation**: https://hardhat.org/docs
-
-### Getting Help
-
-- **Technical Issues**: See [Error Reference](reference/errors.md)
-- **Integration Questions**: See [Integration Guide](integration/exchanges.md)
-- **Security Concerns**: See [Security Audit Checklist](security/audit-checklist.md)
-
-## Next Steps
-
-1. **Developers**: Start with [Getting Started](getting-started.md) to set up your environment
-2. **Operators**: Review [Token Lifecycle Operations](operations/token-lifecycle.md) for operational procedures
-3. **Integrators**: Check [Exchange Integration Guide](integration/exchanges.md) for integration patterns
-4. **Auditors**: See [Security Audit Checklist](security/audit-checklist.md) for audit points
-5. **Persona-Specific Guides**: Explore use cases for [Stablecoin Issuers](use-cases/stablecoin-issuer.md), [Banks](use-cases/bank-integration.md), or [Enterprises](use-cases/enterprise-treasury.md)
-
----
-
-**Last Updated**: 2025-10-14
-**Documentation Version**: 1.0
-**Contract Version**: 1.0
+- OpenZeppelin Contracts: https://docs.openzeppelin.com/contracts/5.x/
+- OpenZeppelin Upgrades: https://docs.openzeppelin.com/upgrades-plugins/
+- Hardhat: https://hardhat.org/docs
+- Base: https://docs.base.org

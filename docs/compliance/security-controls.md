@@ -1,252 +1,121 @@
 # Security Controls and Compliance
 
-> **Outdated.** This page describes an earlier, single-owner version of LKRC (`Ownable`, a constructor, revert strings). The token is now a role based UUPS proxy, and LKRCSpender is not covered here. Use the [README](../../README.md), [`contracts/LKRC.sol`](../../contracts/LKRC.sol) and [`contracts/LKRCSpender.sol`](../../contracts/LKRCSpender.sol) as the source of truth until this page is rewritten.
+The controls LKRC and LKRCSpender provide, who operates each one, and the risks that remain with the operator.
 
-LKRC Stablecoin integrates operational safeguards to meet regulatory expectations while maintaining user trust.
+## Controls on the token
 
-## Blacklisting and Fund Destruction
+### Transfer whitelist
 
-- **Selective enforcement**: `addToBlacklist` and `removeFromBlacklist` manage individual addresses.
-- **Batch operations**: `addToBlacklistBatch` and `removeFromBlacklistBatch` increase efficiency for large updates.
-- **Asset seizure**: `destroyBlackFunds` burns balances held by sanctioned addresses, mirroring practices from centralized stablecoins.
+While the whitelist is on, a transfer goes through only when both the sender and the recipient are whitelisted, and `mint` only to a whitelisted recipient. It starts on and empty.
 
-## Emergency Pause
+- `WHITELISTER_ROLE` adds and removes accounts, one at a time or in batches.
+- `DEFAULT_ADMIN_ROLE` can switch the whole rule off and on with `setWhitelistEnabled`. The list is kept while it is off.
+- Removing an account from the whitelist freezes its balance in place, since it can no longer send. The whitelister therefore holds a freeze power, without the ability to burn.
+- The whitelist checks the sender and the recipient only. A spender in `transferFrom`, such as LKRCSpender, does not need to be listed.
 
-- **Circuit breaker**: `pause()` freezes transfers, approvals, minting, and burning.
-- **Recovery**: `unpause()` restores normal operations once threats are resolved.
-- **Monitoring**: Emit events allow operations teams to alert downstream integrations.
+### Blacklist
 
-## Access Control
+A blacklisted account cannot send, receive, be minted to, approve, be approved, or submit a transfer on someone else's behalf.
 
-- **Owner authority**: Administrative actions are restricted to the owner via `Ownable`.
-- **Ownership transfer**: `transferOwnership` enables migration to governance-controlled wallets.
-- **Multi-signature recommendation**: Use a multi-sig or timelock contract for production deployments to reduce single-key risk.
+- `BLACKLISTER_ROLE` adds and removes accounts, one at a time or in batches.
+- `destroyBlackFunds(account)` burns the whole balance of a blacklisted account and emits `DestroyedBlackFunds`. It reduces total supply, so reserves must be reconciled off-chain.
+- Blacklisting does not suspend a role. To stop a minter, call `removeMinter` as well.
 
-## Reentrancy and Input Validation
+### Pause
 
-- **ReentrancyGuard** wraps state-changing functions to prevent nested calls.
-- **Input validation** checks for zero address usage and blacklist status prior to executing transfers or mints.
-- **Event logging** provides an auditable trail of administrative decisions and fund movements.
+`PAUSER_ROLE` can halt all transfers, mints and burns on the token. Approvals, permits, role changes, list changes and `cancelAuthorization` keep working, so holders can always withdraw permissions they gave.
 
-## Attack Vectors and Mitigations
+`destroyBlackFunds` is a burn and is blocked while paused. To seize funds during a pause, unpause briefly or seize before pausing.
 
-### Reentrancy Attacks
+### Capped minting
 
-**Risk:** Malicious contracts could attempt to recursively call LKRC functions before state is finalized.
+A minter can mint only up to the allowance `MASTER_MINTER_ROLE` set for it, and each mint reduces that allowance. A compromised minter key is bounded by its remaining allowance. `configureMinter` replaces the allowance, so to lower one safely, remove the minter and configure it again.
 
-**Mitigation:**
-- All state-changing functions use the `nonReentrant` modifier
-- OpenZeppelin's ReentrancyGuard prevents nested calls
-- Follows Checks-Effects-Interactions pattern
+### Upgrades
 
-**Status:** ✅ Fully Mitigated
+Both contracts are UUPS proxies. `UPGRADER_ROLE` can replace the implementation in one transaction, and a new implementation can change any rule on this page. The contracts enforce no delay and no second approver.
 
-### Front-Running
+## Controls on the spender
 
-**Risk:** Malicious actors monitoring mempool could:
-- Transfer tokens before being blacklisted
-- Execute operations before pause is activated
-- Exploit approval race conditions
+- **Holder consent.** Only the holder, or the holder's signature, can create or revoke a delegation. The admin cannot.
+- **Limits per delegation.** Executor, payee, per-spend limit, period limit and expiry are fixed when the delegation is created.
+- **Owner check.** `spend` names the holder to be charged and reverts if the delegation belongs to someone else.
+- **Allowance ceiling.** The holder's token allowance to the spender bounds every delegation and signed payment together. Setting it to zero stops everything.
+- **Pause.** `PAUSER_ROLE` stops `spend` and `spendBySig`. Creating and revoking still work while paused.
+- **Token rules still apply.** A spend fails when the token is paused, when the holder, the recipient or the spender contract is blacklisted, or when the holder or recipient is not whitelisted.
 
-**Mitigation:**
-- Blacklist checks enforced on all transfer operations
-- Both sender and recipient checked atomically
-- Pause mechanism blocks all transfers immediately when activated
-- Admin operations use private transactions where possible
+## Access control
 
-**Status:** 🟡 Partially Mitigated (inherent blockchain limitation)
+Access is by role on both contracts. See [Governance Roles](../governance/roles.md) for the full tables. The points that matter for security:
 
-**Recommendation:** Use Flashbots or private transaction pools for sensitive admin operations.
+- `DEFAULT_ADMIN_ROLE` can grant itself any role it administers, including `UPGRADER_ROLE` and `MASTER_MINTER_ROLE`.
+- A role is as strong as the account holding it. A threshold or a delay exists only if the holder is a multisig or a timelock.
+- Moving a role is a grant followed by a revoke. Handing over `DEFAULT_ADMIN_ROLE` is a single step with no confirmation.
+- The deploy scripts default every role to the deployer when its environment variable is unset. Verify role holders on-chain after deployment.
 
-### Access Control Bypass
+## Risks and mitigations
 
-**Risk:** Unauthorized access to administrative functions.
+### Privileged key compromise
 
-**Mitigation:**
-- OpenZeppelin Ownable provides battle-tested access control
-- All admin functions protected with `onlyOwner` modifier
-- No public functions with elevated privileges
-- Owner address immutable except via explicit transfer
+A compromised upgrader or admin on the token can mint or move any balance. On the spender it can pull every holder's allowance, ignoring delegation limits.
 
-**Status:** ✅ Fully Mitigated
+Mitigations: hold `DEFAULT_ADMIN_ROLE`, `UPGRADER_ROLE` and `MASTER_MINTER_ROLE` in a multisig, put upgrades behind a timelock, keep signer keys on separate hardware devices, and advise holders to approve the spender for a working amount only.
 
-**Recommendation:** Use multi-signature wallet (3-of-5 or higher) for owner address.
+### Executor key compromise
 
-### Denial of Service
+A stolen `EXECUTOR_ROLE` key can spend every platform managed delegation up to its period limit. While the whitelist is on, the funds can only go to whitelisted accounts, which can then be blacklisted.
 
-**Risk:** Attackers could attempt to:
-- Cause out-of-gas in batch operations
-- Block operations by being blacklisted
-- Permanently pause contract (if owner key compromised)
+Mitigations: keep the key in a KMS, HSM or MPC signer with its own limits, monitor spend volume and pause on anomalies, revoke the role from a compromised key, and prefer delegations with a named payee.
 
-**Mitigation:**
-- Batch operations continue even if individual entries fail
-- No unbounded loops in state-changing functions
-- Gas costs are predictable and reasonable
-- Pause requires owner authorization
+### Front-running of controls
 
-**Status:** ✅ Fully Mitigated
+Blacklisting and revoking are ordinary transactions. A holder who expects to be blacklisted can move funds first, and an executor can spend ahead of a pending revoke. Blacklist before notifying the account holder, and use the batch function when one party controls several accounts.
 
-**Note:** If owner key is compromised, attacker can pause indefinitely. Use multi-sig to prevent this.
+### Signature misuse
 
-### Integer Overflow/Underflow
+- Every signed message is bound to the chain id and the proxy address, carries a nonce, and works once.
+- A signed `Spend` or EIP-3009 authorization moves funds with no further confirmation, so wallets should show the recipient and amount clearly.
+- Anyone may submit a signature. A relayer should treat "already done" as success.
+- `receiveWithAuthorization` lets a contract make sure nobody else submits a payment meant for it.
 
-**Risk:** Arithmetic operations could overflow or underflow causing incorrect balances.
+### Reentrancy
 
-**Mitigation:**
-- Solidity 0.8.19 has built-in overflow/underflow protection
-- All arithmetic operations automatically checked
-- No use of `unchecked` blocks
+The token makes no external calls during a transfer. The spender updates its state before calling the token, and signature checks on smart accounts are read-only calls. Neither contract needs a reentrancy guard.
 
-**Status:** ✅ Fully Mitigated
+### Arithmetic
 
-### Blacklist Circumvention
+Solidity 0.8 reverts on overflow and underflow. The one `unchecked` block, in `mint`, runs after a check that the amount does not exceed the allowance.
 
-**Risk:** Blacklisted users could attempt to:
-- Use smart contract intermediaries
-- Route through DEXs or layer 2 protocols
-- Create new addresses to evade blacklist
+### Batch size
 
-**Mitigation:**
-- Blacklist checks on sender, recipient, AND spender in transferFrom
-- Blacklist checks even in approve function
-- No transfer path bypasses blacklist checks
+The batch list functions loop over the whole array. A very large batch can exceed the block gas limit and revert, so split large lists into several transactions.
 
-**Limitations:**
-- Users can create new addresses (fundamental blockchain property)
-- Complex smart contract routing may be difficult to trace
-- Layer 2 bridges may not enforce blacklist
+### Spending windows
 
-**Status:** 🟡 Best Effort (some vectors unavoidable)
+Windows are fixed and run back to back from the delegation's creation. An executor can spend the full limit at the end of one window and again at the start of the next. Set period limits with that in mind.
 
-**Operational Response:** Monitor for evasion patterns and add new addresses to blacklist as discovered.
+### Stuck tokens
 
-### Centralization Risks
+Neither contract can return tokens sent to it. While the whitelist is on this cannot happen, because the contracts are not whitelisted and `mint` checks the whitelist. It becomes possible if the whitelist is switched off.
 
-**Risk:** Owner has extensive powers:
-- Unlimited minting
-- Arbitrary blacklisting
-- Fund seizure
-- System-wide pause
+## Practices for operators
 
-**Mitigation:**
-- Standard for compliant stablecoins (USDT, USDC model)
-- Required for regulatory compliance
-- Transparent governance procedures
-- Multi-sig ownership recommended
-
-**Status:** 🔴 By Design (regulatory requirement)
-
-**Recommendations:**
-1. Use 3-of-5 or 4-of-7 multi-signature wallet
-2. Implement timelock for sensitive operations (24-48 hours)
-3. Publish clear governance procedures
-4. Regular transparency reports on admin actions
-5. Consider eventual migration to DAO governance
-
-### Token Approval Exploits
-
-**Risk:** ERC20 approval race condition allows double-spending of allowance.
-
-**Attack Scenario:**
-1. Alice approves Bob for 100 tokens
-2. Alice changes mind, approves Bob for 50 tokens
-3. Bob front-runs step 2, spends original 100 tokens
-4. Bob then spends the new 50 token allowance (150 total)
-
-**Mitigation:**
-- Documented in API reference and integration guide
-- Standard ERC20 limitation (not LKRC-specific)
-- Users should reset allowance to 0 before changing
-
-**Status:** 🟡 Standard ERC20 Issue
-
-**Best Practice:** Use approve(spender, 0) then approve(spender, newAmount) pattern.
-
-### Smart Contract Upgrade Risks
-
-**Risk:** Contract is non-upgradeable, so bugs cannot be fixed.
-
-**Trade-offs:**
-- Pro: Immutability provides security guarantees
-- Con: Cannot patch vulnerabilities post-deployment
-
-**Mitigation:**
-- Thorough pre-deployment audits
-- Extensive testing on testnets
-- Code freeze period before deployment
-- Emergency pause capability for discovered issues
-
-**Status:** ✅ By Design
-
-**Note:** New version would require new deployment and token migration if critical bug found.
-
-## Security Best Practices
-
-### For Contract Owner
-
-1. **Key Management**
-   - Use hardware wallet or HSM for owner key
-   - Implement multi-signature (minimum 3-of-5)
-   - Store backup keys in geographically distributed secure locations
-   - Never expose private keys in code or logs
-
-2. **Operational Security**
-   - Use timelock for critical operations
-   - Require multiple approvals for large mints
-   - Document all administrative actions
-   - Regular security training for operators
-
-3. **Monitoring**
-   - Real-time alerting on all admin events
-   - Monitor for unusual patterns (large transfers, rapid blacklist changes)
-   - Track gas prices for optimal transaction timing
-   - Set up dashboards for contract metrics
-
-4. **Incident Response**
-   - Maintain 24/7 access to pause functionality
-   - Document incident response procedures
-   - Prepare communication templates
-   - Regular drills for emergency scenarios
-
-### For Integrators
-
-1. **Pre-Flight Checks**
-   - Always check if contract is paused before operations
-   - Verify addresses are not blacklisted
-   - Validate all inputs (non-zero addresses, reasonable amounts)
-   - Use `staticCall` to test transactions before execution
-
-2. **Error Handling**
-   - Implement comprehensive error handling
-   - Provide clear error messages to users
-   - Retry logic for transient failures
-   - Log all failed operations for investigation
-
-3. **Event Monitoring**
-   - Listen for Paused/Unpaused events
-   - Monitor blacklist events for affected users
-   - Track all transfers for deposit/withdrawal processing
-   - Set up alerts for unusual activity
-
-4. **Security**
-   - Use rate limiting for withdrawals
-   - Implement multi-sig for large operations
-   - Regular security audits of integration code
-   - Maintain hot/cold wallet architecture
-
-## Operational Considerations
-
-- Align pause and blacklist policies with documented compliance procedures.
-- Maintain off-chain logs of administrative transactions for external audits.
-- Incorporate LKRC event data into monitoring dashboards for continuous oversight.
-- Regular security reviews of operational procedures.
-- Continuous monitoring for attack patterns and anomalies.
-- Incident response plan with clear escalation procedures.
-
-## Additional Resources
-
-- [Security Audit Checklist](../security/audit-checklist.md) - Comprehensive audit guide
-- [API Reference](../reference/api.md) - Complete function documentation
-- [Error Reference](../reference/errors.md) - Troubleshooting guide
-- [Integration Guide](../integration/exchanges.md) - Safe integration practices
+- Verify every role holder with `hasRole` after deployment and after each change.
+- Keep `PAUSER_ROLE` with an account that can act within minutes.
+- Keep an incident runbook covering: pause the token, pause the spender, blacklist, remove a minter, revoke `EXECUTOR_ROLE`.
+- Monitor `RoleGranted`, `RoleRevoked`, `Upgraded`, `MinterConfigured`, `WhitelistEnabledUpdated`, `Paused` and large `Transfer` and `Spent` events.
+- Reconcile `totalSupply()` against reserves after every mint, burn and `destroyBlackFunds`.
+- Leave `LKRC_INITIAL_SUPPLY` at 0 on mainnet and create supply through a minter.
+
+## Practices for integrators
+
+- Check `paused()`, `isBlacklisted` and `isWhitelisted` before sending, and handle the custom errors in the [Error Reference](../reference/errors.md).
+- Follow the proxy address only. The implementation address changes on upgrade.
+- Watch `Upgraded` on both proxies and review each new implementation.
+- Take delegation ids from `DelegationCreated` events of final transactions.
+
+## Related pages
+
+- [Security Audit Checklist](../security/audit-checklist.md)
+- [Governance Roles](../governance/roles.md)
+- [Token Lifecycle Operations](../operations/token-lifecycle.md)
