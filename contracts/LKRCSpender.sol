@@ -5,8 +5,11 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {EIP712Upgradeable} from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
+import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @title LKRCSpender - delegated, rate limited spending of LKRC
 /// @notice Lets a token holder delegate spending of their LKRC to an executor (for example a
@@ -23,9 +26,23 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// 4. The holder can stop a delegation at any time with `revokeDelegation`, or stop everything by
 ///    lowering their token allowance to zero.
 ///
+/// The holder can also do steps 2 and 4 by signing a message (EIP-712) that anyone may submit,
+/// so their account never needs gas: `createDelegationBySig` and `revokeDelegationBySig`.
+/// Together with the token's `permit` a relayer can submit both the approval and the delegation.
+/// For a single payment the holder can skip the delegation and sign the payment itself
+/// (`spendBySig`). A signature names the holder's next nonce and a deadline, so it works once,
+/// and the domain binds it to this proxy on this chain. Smart accounts sign through ERC-1271.
+///
 /// @dev Deployed behind an ERC1967 proxy and upgraded through UUPS, like the token, so holders'
 /// allowances (which point at the proxy) survive upgrades. All state lives in an ERC-7201 namespace.
-contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgradeable, UUPSUpgradeable {
+contract LKRCSpender is
+    Initializable,
+    AccessControlUpgradeable,
+    PausableUpgradeable,
+    EIP712Upgradeable,
+    NoncesUpgradeable,
+    UUPSUpgradeable
+{
     using SafeERC20 for IERC20;
 
     /// @notice May trigger spends on delegations that leave `executor` unset (platform managed).
@@ -34,6 +51,19 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     /// @notice Can upgrade the implementation. Meant to be held by a multisig or timelock.
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
+
+    // The EIP-712 type strings are long by nature.
+    // solhint-disable gas-small-strings, max-line-length
+    bytes32 public constant CREATE_DELEGATION_TYPEHASH = keccak256(
+        "CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 public constant REVOKE_DELEGATION_TYPEHASH = keccak256(
+        "RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 public constant SPEND_TYPEHASH = keccak256(
+        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)"
+    );
+    // solhint-enable gas-small-strings, max-line-length
 
     /// @notice The rules a holder sets for one delegation.
     /// @param owner The holder whose tokens are spent.
@@ -66,6 +96,8 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         uint256 nextDelegationId;
         mapping(uint256 id => Delegation) delegations;
         mapping(uint256 id => mapping(bytes32 paymentRef => bool)) usedPaymentRefs;
+        /// owner => paymentRef => already paid by `spendBySig`.
+        mapping(address owner => mapping(bytes32 paymentRef => bool)) usedSigPaymentRefs;
     }
 
     // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRCSpender")) - 1)) & ~bytes32(uint256(0xff))
@@ -93,6 +125,22 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         bytes32 paymentRef
     );
 
+    /// @param submitter Who sent the transaction. The owner's signature is what allowed it.
+    /// @param paymentRef Caller supplied id, such as an invoice or order id. Zero if none was given.
+    event SpentBySig(address indexed owner, address indexed to, address submitter, uint256 amount, bytes32 paymentRef);
+
+    /// @notice What a holder signs to create a delegation: the arguments of `createDelegation`
+    /// and whose tokens it is over.
+    struct DelegationRequest {
+        address owner;
+        address executor;
+        address payee;
+        uint256 maxPerSpend;
+        uint256 periodLimit;
+        uint64 period;
+        uint64 validUntil;
+    }
+
     error ZeroAddress();
     error ZeroAmount();
     error InvalidLimits();
@@ -106,6 +154,9 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
     error PerSpendLimitExceeded(uint256 id, uint256 amount, uint256 maxPerSpend);
     error PeriodLimitExceeded(uint256 id, uint256 amount, uint256 available);
     error PaymentRefAlreadyUsed(uint256 id, bytes32 paymentRef);
+    error SignatureExpired(uint256 deadline);
+    error InvalidSignature(address owner);
+    error SigPaymentRefAlreadyUsed(address owner, bytes32 paymentRef);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -126,6 +177,7 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
 
         __AccessControl_init();
         __Pausable_init();
+        __EIP712_init("LKRCSpender", "1");
 
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
@@ -155,7 +207,7 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
     }
 
     /// @dev Creates a delegation over `owner`'s tokens. The caller has established that `owner`
-    /// asked for it: `createDelegation` passes the sender, later versions a verified signer.
+    /// asked for it: `createDelegation` passes the sender, `createDelegationBySig` a verified signer.
     function _createDelegation(
         address owner,
         address executor,
@@ -164,7 +216,7 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         uint256 periodLimit,
         uint64 period,
         uint64 validUntil
-    ) internal returns (uint256 id) {
+    ) private returns (uint256 id) {
         if (periodLimit == 0 || maxPerSpend > periodLimit) revert InvalidLimits();
         // solhint-disable-next-line not-rely-on-time, gas-strict-inequalities
         if (validUntil != 0 && validUntil <= block.timestamp) revert InvalidExpiry();
@@ -196,12 +248,82 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
 
     /// @dev Revokes delegation `id` for `caller`, who must be its owner. The caller of this
     /// function has established who `caller` is: the sender, or a verified signer.
-    function _revokeDelegation(uint256 id, address caller) internal {
+    function _revokeDelegation(uint256 id, address caller) private {
         Delegation storage d = _getExisting(id);
         if (d.owner != caller) revert NotDelegationOwner(id, caller);
         if (d.revoked) revert DelegationIsRevoked(id);
         d.revoked = true;
         emit DelegationRevoked(id, d.owner);
+    }
+
+    // ------------------------------------------------------------------
+    // Holder actions by signature
+    // ------------------------------------------------------------------
+
+    /// @notice Creates a delegation from a message its owner signed. Anyone may submit it. The
+    /// rules are those of `createDelegation`.
+    /// @param request The delegation, as its owner signed it.
+    /// @param deadline Unix time after which the signature is no longer accepted.
+    /// @param signature The owner's signature over `request`, their current nonce and `deadline`.
+    /// @return id The new delegation's id.
+    function createDelegationBySig(
+        DelegationRequest calldata request,
+        uint256 deadline,
+        bytes calldata signature
+    ) external returns (uint256 id) {
+        if (request.owner == address(0)) revert ZeroAddress();
+        _checkSignature(request.owner, _createHash(request, deadline), deadline, signature);
+        return
+            _createDelegation(
+                request.owner,
+                request.executor,
+                request.payee,
+                request.maxPerSpend,
+                request.periodLimit,
+                request.period,
+                request.validUntil
+            );
+    }
+
+    /// @notice Permanently stops delegation `id` from a message its owner signed. Anyone may
+    /// submit it. Works while paused, like `revokeDelegation`.
+    /// @param owner The delegation's owner, who signed.
+    function revokeDelegationBySig(uint256 id, address owner, uint256 deadline, bytes calldata signature) external {
+        bytes32 structHash = keccak256(abi.encode(REVOKE_DELEGATION_TYPEHASH, owner, id, _useNonce(owner), deadline));
+        _checkSignature(owner, structHash, deadline, signature);
+        _revokeDelegation(id, owner);
+    }
+
+    /// @notice Moves `amount` of `owner`'s tokens to `to` once, from a message `owner` signed for
+    /// exactly this payment. Anyone may submit it, and no delegation is involved: the signature
+    /// is the permission. The owner must have approved this contract on the token.
+    /// @param paymentRef Optional id of the payment (an invoice or order id, for example). It is
+    /// part of what the owner signs, and a non-zero paymentRef can be used only once per owner,
+    /// so a payment signed a second time by mistake cannot be paid twice.
+    /// @param deadline Unix time after which the signature is no longer accepted.
+    function spendBySig(
+        address owner,
+        address to,
+        uint256 amount,
+        bytes32 paymentRef,
+        uint256 deadline,
+        bytes calldata signature
+    ) external whenNotPaused {
+        if (owner == address(0) || to == address(0)) revert ZeroAddress();
+        if (amount == 0) revert ZeroAmount();
+        bytes32 structHash = keccak256(
+            abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, _useNonce(owner), deadline)
+        );
+        _checkSignature(owner, structHash, deadline, signature);
+
+        if (paymentRef != bytes32(0)) {
+            LKRCSpenderStorage storage $ = _getStorage();
+            if ($.usedSigPaymentRefs[owner][paymentRef]) revert SigPaymentRefAlreadyUsed(owner, paymentRef);
+            $.usedSigPaymentRefs[owner][paymentRef] = true;
+        }
+
+        emit SpentBySig(owner, to, _msgSender(), amount, paymentRef);
+        _getStorage().token.safeTransferFrom(owner, to, amount);
     }
 
     // ------------------------------------------------------------------
@@ -277,6 +399,17 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         return _getStorage().usedPaymentRefs[id][paymentRef];
     }
 
+    /// @notice The EIP-712 domain separator signatures must be made for.
+    // solhint-disable-next-line func-name-mixedcase
+    function DOMAIN_SEPARATOR() external view returns (bytes32) {
+        return _domainSeparatorV4();
+    }
+
+    /// @notice True when `owner` has already paid `paymentRef` through `spendBySig`.
+    function isSigPaymentRefUsed(address owner, bytes32 paymentRef) external view returns (bool) {
+        return _getStorage().usedSigPaymentRefs[owner][paymentRef];
+    }
+
     /// @notice Whether `account` may trigger spends on delegation `id`.
     function isExecutor(uint256 id, address account) external view returns (bool) {
         return _isExecutor(_getExisting(id).executor, account);
@@ -310,6 +443,38 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
     /// @dev Only UPGRADER_ROLE may point the proxy at a new implementation.
     function _authorizeUpgrade(address newImplementation) internal override onlyRole(UPGRADER_ROLE) {}
 
+    /// @dev Uses up the owner's nonce.
+    function _createHash(DelegationRequest calldata request, uint256 deadline) private returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    CREATE_DELEGATION_TYPEHASH,
+                    request.owner,
+                    request.executor,
+                    request.payee,
+                    request.maxPerSpend,
+                    request.periodLimit,
+                    request.period,
+                    request.validUntil,
+                    _useNonce(request.owner),
+                    deadline
+                )
+            );
+    }
+
+    function _checkSignature(
+        address owner,
+        bytes32 structHash,
+        uint256 deadline,
+        bytes calldata signature
+    ) private view {
+        // solhint-disable-next-line not-rely-on-time
+        if (block.timestamp > deadline) revert SignatureExpired(deadline);
+        if (!SignatureChecker.isValidSignatureNow(owner, _hashTypedDataV4(structHash), signature)) {
+            revert InvalidSignature(owner);
+        }
+    }
+
     function _isExecutor(address executor, address account) private view returns (bool) {
         if (executor == address(0)) return hasRole(EXECUTOR_ROLE, account);
         return executor == account;
@@ -331,12 +496,12 @@ contract LKRCSpender is Initializable, AccessControlUpgradeable, PausableUpgrade
         return 0;
     }
 
-    function _getExisting(uint256 id) internal view returns (Delegation storage d) {
+    function _getExisting(uint256 id) private view returns (Delegation storage d) {
         d = _getStorage().delegations[id];
         if (d.owner == address(0)) revert DelegationNotFound(id);
     }
 
-    function _getStorage() internal pure returns (LKRCSpenderStorage storage $) {
+    function _getStorage() private pure returns (LKRCSpenderStorage storage $) {
         // solhint-disable-next-line no-inline-assembly
         assembly {
             $.slot := LKRC_SPENDER_STORAGE_LOCATION

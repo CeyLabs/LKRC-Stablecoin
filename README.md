@@ -1,6 +1,6 @@
 # LKRC Stablecoin Token
 
-LKRC is a Sri Lankan Rupee stablecoin. It is an ERC20 token with role based minting, pausing and blacklisting, deployed behind an upgradeable proxy and aimed mainly at [Base](https://base.org).
+LKRC is a Sri Lankan Rupee stablecoin. It is an ERC20 token with capped, role based minting, pausing, a blacklist, a transfer whitelist, and gasless approvals and payments by signature (EIP-2612 and EIP-3009). It is deployed behind an upgradeable proxy and aimed mainly at [Base](https://base.org).
 
 > This is a proof of concept. It has not been audited. Do not use it to hold real value.
 
@@ -19,25 +19,66 @@ Upgrades use the UUPS pattern (ERC-1822 / ERC-1967): the upgrade function lives 
 
 | Role | Can do | Suggested holder in production |
 | --- | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role | Multisig |
-| `MINTER_ROLE` | `mint`, and `burn` from its own balance. From V4, only up to its allowance. | Issuance/treasury account |
-| `MASTER_MINTER_ROLE` (V4) | Add and remove minters and set each one's mint allowance | Multisig |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`, switch the whitelist on and off | Multisig |
+| `MASTER_MINTER_ROLE` | Add and remove minters and set each one's mint allowance. Admin of `MINTER_ROLE`. | Multisig |
+| `MINTER_ROLE` | `mint` up to its allowance, and `burn` from its own balance | Issuance/treasury account |
 | `PAUSER_ROLE` | `pause`, `unpause` | Operations account that can react quickly |
 | `BLACKLISTER_ROLE` | Manage the blacklist, `destroyBlackFunds` | Compliance account |
+| `WHITELISTER_ROLE` | Manage the transfer whitelist | Compliance or onboarding account |
 | `UPGRADER_ROLE` | Upgrade the implementation | Multisig behind a timelock |
 
-The admin holds no other role by default, so it cannot mint or upgrade until it grants itself the role.
+The admin holds no other role by default, so it cannot mint, whitelist or upgrade until it grants itself the role (for minting, the master minter role).
 
 ### Behaviour
 
-- **Pause** blocks transfers, mints and burns (including `destroyBlackFunds`). Approvals, role changes and blacklist changes still work while paused.
-- **Blacklist** blocks transfers when the sender, the recipient or the caller of `transferFrom` is listed. It also blocks approvals from or to a listed account, and minting to one.
+- **Pause** blocks transfers, mints and burns (including `destroyBlackFunds`). Approvals, role changes, list changes and `cancelAuthorization` still work while paused.
+- **Blacklist** blocks transfers when the sender, the recipient or the caller (the spender in `transferFrom`, the submitter of an authorization) is listed. It also blocks approvals and permits from or to a listed account, and minting to one.
 - **`destroyBlackFunds`** burns the whole balance of a blacklisted account.
-- **Initial supply** is given in whole tokens and minted to the admin. The token has 18 decimals.
+- **Whitelist**: a transfer (including `transferFrom` and EIP-3009) only goes through when both the sender and the recipient are whitelisted. It starts on and empty. Mints and burns skip it.
+- **Initial supply** is given in whole tokens and minted to the admin, who has to be whitelisted before moving it. The token has 18 decimals. For mainnet, leave it at 0 and mint through a minter.
+
+### Minter allowances
+
+Each minter may only mint up to an allowance set by `MASTER_MINTER_ROLE`, the same model as USDC's `masterMinter`. There are no minters after deployment.
+
+- `configureMinter(minter, amount)` gives `minter` the `MINTER_ROLE` if it does not have it yet and sets its allowance to `amount` wei. It replaces the allowance rather than adding to it. Emits `MinterConfigured(minter, amount)`.
+- `removeMinter(minter)` takes the role away and clears the allowance. Emits `MinterRemoved(minter)`, and reverts with `NotMinter(account)` for an account that is not a minter.
+- `minterAllowance(minter)` reads what is left and `isMinter(account)` reads the role.
+- Every `mint` uses up that much of the caller's allowance. A mint above it reverts with `MinterAllowanceExceeded(minter, allowance, amount)`. Burning does not give the allowance back.
+
+`MASTER_MINTER_ROLE` is the admin of `MINTER_ROLE`, so `DEFAULT_ADMIN_ROLE` cannot grant or revoke `MINTER_ROLE` directly. It is the admin of `MASTER_MINTER_ROLE`, so it can appoint or replace the master minter (or grant the role to itself in an emergency). Losing `MINTER_ROLE` by any route (`removeMinter`, `revokeRole` or `renounceRole`) clears the allowance.
+
+### Whitelist
+
+- `WHITELISTER_ROLE` manages the list with `addToWhitelist`, `removeFromWhitelist`, `addToWhitelistBatch(address[])` and `removeFromWhitelistBatch(address[])`. `isWhitelisted(account)` reads it. A non-whitelisted account reverts with `AccountNotWhitelisted(account)`.
+- `DEFAULT_ADMIN_ROLE` can switch the whole rule off and on with `setWhitelistEnabled(bool)`, and `isWhitelistEnabled()` reads it. While it is off, any two accounts may transfer to each other; the pause and the blacklist still apply. The list is kept and can still be edited, so switching it back on restores the same rule. Each change emits `WhitelistEnabledUpdated(enabled)`; setting the state it is already in reverts with `WhitelistEnabledUnchanged(enabled)`.
+
+### Permit (EIP-2612)
+
+`permit(owner, spender, value, deadline, v, r, s)` lets a holder approve a spender by signing a message that anyone may submit, so the holder's wallet needs no gas to approve. `nonces(owner)` and `DOMAIN_SEPARATOR()` are the standard ones; the domain is the token's name, version `1`, the chain and the proxy address. Like `approve`, a permit is refused when the owner or the spender is blacklisted. The transfer that uses it still goes through every rule above.
+
+### Transfer authorizations (EIP-3009)
+
+[EIP-3009](https://eips.ethereum.org/EIPS/eip-3009) is the gasless payment standard USDC uses (and which Coinbase's x402 builds on). The holder signs one specific transfer and someone else submits it and pays the gas:
+
+- `transferWithAuthorization(from, to, value, validAfter, validBefore, nonce, v, r, s)` can be submitted by anyone.
+- `receiveWithAuthorization(...)` takes the same arguments but only `to` may submit it, reverting with `CallerNotPayee(caller, payee)` otherwise. Use it when a contract pulls the payment, so nobody can take the signature from the mempool and submit it first without the contract's own logic running.
+- `cancelAuthorization(authorizer, nonce, v, r, s)` withdraws an unused authorization. It works while paused.
+- `authorizationState(authorizer, nonce)` is true once a nonce has been used or cancelled.
+
+`nonce` is any 32 random bytes the holder picks, not a counter, so several authorizations can be outstanding at once and used in any order. Each works once, only while `validAfter < block.timestamp < validBefore`. Each use emits `AuthorizationUsed(authorizer, nonce)` and each cancel `AuthorizationCanceled(authorizer, nonce)`. Reverts: `AuthorizationNotYetValid(validAfter)`, `AuthorizationExpired(validBefore)`, `AuthorizationAlreadyUsed(authorizer, nonce)` and `InvalidAuthorizationSignature()`. Smart accounts can sign through ERC-1271. A transfer that fails a token rule leaves the nonce unused.
+
+The messages are signed under the same EIP-712 domain as `permit`:
+
+```text
+TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+CancelAuthorization(address authorizer,bytes32 nonce)
+```
 
 ### What changed from the non-upgradeable version
 
-- The constructor became `initialize(initialSupply, admin, minter, pauser, blacklister, upgrader)`, called once through the proxy.
+- The constructor became `initialize(initialSupply, admin, masterMinter, pauser, blacklister, whitelister, upgrader)`, called once through the proxy.
 - The single owner was split into the roles above. `Ownable` functions (`owner`, `transferOwnership`) are gone.
 - `burn` now burns from the caller (who needs `MINTER_ROLE`) instead of from the owner.
 - Pausing now also blocks mints and burns, not only transfers.
@@ -68,13 +109,13 @@ The admin holds no other role by default, so it cannot mint or upgrade until it 
 
 A non-zero `paymentRef` (an invoice or order id, for example) can be used only once per delegation, so a retried request cannot charge twice. `spendable(id)` returns what one `spend` could move right now, taking the limits, the allowance and the balance into account.
 
-The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. On `LKRCV2`, the holder and the recipient must also be on the transfer whitelist. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
+The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. While the whitelist is on, the holder and the recipient must also be on it. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
 
-### Without gas in the holder's wallet (`LKRCSpenderV2` with `LKRCV3`)
+### Without gas in the holder's wallet
 
-[`contracts/LKRCSpenderV2.sol`](contracts/LKRCSpenderV2.sol) lets the holder do steps 1, 2 and 4 by signing messages instead of sending transactions, so their wallet never needs ETH. A relayer submits the signatures and pays the gas:
+The spender lets the holder do steps 1, 2 and 4 by signing messages instead of sending transactions, so their wallet never needs ETH. A relayer submits the signatures and pays the gas:
 
-1. The holder signs the token's `permit` for the spender proxy (needs `LKRCV3`), and the relayer submits it.
+1. The holder signs the token's `permit` for the spender proxy, and the relayer submits it.
 2. The holder signs a `CreateDelegation` message (EIP-712), and the relayer calls `createDelegationBySig(request, deadline, signature)`. `request` holds the owner and the same six rules as `createDelegation`.
 3. The executor calls `spend` as before.
 4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`. It works while paused, like `revokeDelegation`.
@@ -89,7 +130,7 @@ RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
 Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
 ```
 
-`nonce` is the holder's `nonces(owner)` on the spender (its own counter, separate from the token's permit nonce). Each accepted signature uses one up, so a signature works once and signatures must be submitted in the order they were signed. A signature is refused after its `deadline`, with any field changed, or on another chain or contract. Smart accounts can sign through ERC-1271. The V1 functions are unchanged, and delegations made before the upgrade keep working.
+`nonce` is the holder's `nonces(owner)` on the spender (its own counter, separate from the token's permit nonce). Each accepted signature uses one up, so a signature works once and signatures must be submitted in the order they were signed. A signature is refused after its `deadline`, with any field changed, or on another chain or contract. Smart accounts can sign through ERC-1271.
 
 A delegation by signature gives exactly what the holder signed and no more, but note what the combination allows: with `executor` and `payee` both left as `address(0)`, any `EXECUTOR_ROLE` holder can send the holder's tokens to any whitelisted wallet within the limits. Guard those keys accordingly.
 
@@ -140,11 +181,14 @@ The tests in [`test/`](test) are split by area:
 - `LKRC.erc20.test.ts`: transfers, approvals, mint and burn, with boundary values and zero addresses.
 - `LKRC.access.test.ts`: initialization, role management, and every privileged function against every other caller.
 - `LKRC.compliance.test.ts`: pause, blacklist and `destroyBlackFunds`, and how they interact.
+- `LKRC.whitelist.test.ts` and `LKRC.whitelistSwitch.test.ts`: the transfer whitelist and the admin's switch.
+- `LKRC.minterAllowance.test.ts`: `configureMinter`, `removeMinter`, and how mints use up each minter's allowance.
+- `LKRC.permit.test.ts`: EIP-2612 permits.
+- `LKRC.authorization.test.ts`: EIP-3009 transfers, receives and cancels, their time window and nonces, and how pause, blacklist and whitelist apply.
 - `LKRC.upgrade.test.ts`: `upgradeToAndCall` called directly.
 - `LKRC.invariant.test.ts`: seeded random operations checked against a model of the token.
-- `LKRCV4.minterAllowance.test.ts`: the V4 upgrade, `configureMinter`, `removeMinter`, and how mints use up each minter's allowance.
-- `LKRCV4.authorization.test.ts`: EIP-3009 transfers, receives and cancels, their time window and nonces, and how pause, blacklist and whitelist apply.
 - `LKRCSpender.test.ts`: delegations, spend limits and windows, executors, payment references, pause, and how the token's pause and blacklist apply.
+- `LKRCSpender.signatures.test.ts`: delegations, revocations and single payments by signature, together with the token's permit.
 
 Run `npm test -- --coverage` for a coverage report.
 
@@ -171,7 +215,8 @@ Create a throwaway wallet and fund it with Base Sepolia ETH from a Base Sepolia 
 | `DEPLOYER_PRIVATE_KEY` | Yes | Key of the funded deployer account. |
 | `ETHERSCAN_API_KEY` | For verification | [Etherscan API key](https://etherscan.io/apidashboard). One key covers BaseScan. |
 | `LKRC_INITIAL_SUPPLY` | No | Whole LKRC minted to the admin. Defaults to `0`. |
-| `LKRC_ADMIN`, `LKRC_MINTER`, `LKRC_PAUSER`, `LKRC_BLACKLISTER`, `LKRC_UPGRADER` | No | Role holders. Each defaults to the deployer. |
+| `LKRC_ADMIN`, `LKRC_MASTER_MINTER`, `LKRC_PAUSER`, `LKRC_BLACKLISTER`, `LKRC_WHITELISTER`, `LKRC_UPGRADER` | No | Role holders. Each defaults to the deployer. |
+| `LKRC_MINTER`, `LKRC_MINTER_ALLOWANCE` | No | A minter to configure in the same run, and how many whole LKRC it may mint. Needs the deployer to be the master minter. |
 
 If you would rather not keep the key in a file, store it in Hardhat's encrypted keystore instead: `npx hardhat keystore set DEPLOYER_PRIVATE_KEY`.
 
@@ -198,6 +243,8 @@ Commit both files. **The proxy address is the token address.**
 
 The script refuses to run again while `deployments/baseSepolia.json` exists. Set `LKRC_FORCE_DEPLOY=true` to deploy a second, separate token.
 
+> The token and spender already recorded in `deployments/baseSepolia*.json` were built from the earlier versioned contracts (`LKRCV2` to `LKRCV4`, `LKRCSpenderV2`), which have been merged into the single `LKRC` and `LKRCSpender`. The merged contracts use a different storage layout, so those proxies cannot be upgraded to them. Deploy fresh ones (with `LKRC_FORCE_DEPLOY=true`) to test what will go to mainnet.
+
 ### 5. Verify on BaseScan
 
 ```bash
@@ -211,19 +258,19 @@ Given the proxy address, this verifies the implementation, verifies the proxy an
 On the proxy's BaseScan page:
 
 1. Under "Read as Proxy", check `name`, `symbol`, `totalSupply` and `hasRole` for each role holder.
-2. Under "Write as Proxy", connect the minter and `mint` to a test address, then `transfer` from it.
+2. Under "Write as Proxy", connect the master minter and `configureMinter` a minter, connect the whitelister and whitelist two test addresses, then connect the minter, `mint` to one of them, and `transfer` to the other.
 3. Try `pause`, a transfer (it should revert with `EnforcedPause`), and `unpause`.
 
 ## Upgrading
 
-1. Change `contracts/LKRC.sol`, or add a new contract that inherits from it. Follow the storage rules below.
+1. Change `contracts/LKRC.sol`, or add a new contract that inherits from it. Follow the storage rules below. A new version adds a `reinitializer(2)` function (then 3, and so on) for any state it has to set up, passed as `LKRC_UPGRADE_CALL_FN`.
 2. Add tests for the new behaviour and run `npm test`.
 3. Run the upgrade:
 
    ```bash
    npm run upgrade:base-sepolia
    # or, to upgrade to a differently named contract:
-   LKRC_UPGRADE_CONTRACT=LKRCV2 npm run upgrade:base-sepolia
+   LKRC_UPGRADE_CONTRACT=LKRCNext npm run upgrade:base-sepolia
    ```
 
 4. Verify the new implementation with the command the script prints.
@@ -235,92 +282,6 @@ The script always checks the new implementation against the deployed one first a
 - **It does not** (the upgrader is a multisig or timelock): only the new implementation is deployed. The script prints the `upgradeToAndCall` call for the upgrader to send to the proxy.
 
 To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_CALL_FN` and `LKRC_UPGRADE_CALL_ARGS` (a JSON array). The call is included in both the direct upgrade and the printed `upgradeToAndCall` data.
-
-### V2: transfer whitelist
-
-[`contracts/LKRCV2.sol`](contracts/LKRCV2.sol) is the second implementation. On top of everything in V1 it only lets a transfer (including `transferFrom`) through when both the sender and the recipient are whitelisted, and reverts with `AccountNotWhitelisted(account)` otherwise. Mints and burns are not affected, and the pause and blacklist still apply.
-
-- `WHITELISTER_ROLE` manages the list with `addToWhitelist`, `removeFromWhitelist`, `addToWhitelistBatch(address[])` and `removeFromWhitelistBatch(address[])`. `isWhitelisted(account)` reads it.
-- `initializeV2(whitelister, initialAccounts)` grants `WHITELISTER_ROLE` and whitelists the first accounts. It runs once and only from `UPGRADER_ROLE`.
-
-Once the proxy points at V2, nobody can transfer until they are whitelisted, so upgrade and seed the list in one transaction:
-
-```bash
-LKRC_UPGRADE_CONTRACT=LKRCV2 \
-LKRC_UPGRADE_CALL_FN=initializeV2 \
-LKRC_UPGRADE_CALL_ARGS='["0xWhitelister", ["0xHolder1", "0xHolder2"]]' \
-npm run upgrade:base-sepolia
-```
-
-### V3: permit and whitelist switch
-
-[`contracts/LKRCV3.sol`](contracts/LKRCV3.sol) is the third implementation. It adds EIP-2612 `permit(owner, spender, value, deadline, v, r, s)`: a holder approves a spender by signing a message, and anyone may submit it, so the holder's wallet needs no gas to approve. `nonces(owner)` and `DOMAIN_SEPARATOR()` are the standard ones; the domain is the token's name, version `1`, the chain and the proxy address.
-
-A permit only sets an allowance. The transfer that uses it still goes through every V2 rule (whitelist, pause, blacklist), and like `approve`, a permit is refused when the owner or the spender is blacklisted.
-
-`initializeV3()` sets the signing domain. It runs once and only from `UPGRADER_ROLE`. Run it with the upgrade, since permits signed before it would be for a domain with no name:
-
-```bash
-LKRC_UPGRADE_CONTRACT=LKRCV3 \
-LKRC_UPGRADE_CALL_FN=initializeV3 \
-npm run upgrade:base-sepolia
-```
-
-V3 also lets `DEFAULT_ADMIN_ROLE` switch the transfer whitelist off and on with `setWhitelistEnabled(bool)`, and `isWhitelistEnabled()` reads it. It is on after the upgrade, so nothing changes for transfers until the admin turns it off. While it is off, any two accounts may transfer to each other; the pause and the blacklist still apply. The list itself is kept, and `WHITELISTER_ROLE` can keep editing it, so turning the switch back on restores the same rule. Each change emits `WhitelistEnabledUpdated(enabled)`, and setting the state it is already in reverts with `WhitelistEnabledUnchanged(enabled)`.
-
-### V4: per-minter mint allowances and EIP-3009
-
-[`contracts/LKRCV4.sol`](contracts/LKRCV4.sol) is the fourth implementation. Each minter may only mint up to an allowance set by `MASTER_MINTER_ROLE`, the same model as USDC's `masterMinter`:
-
-- `configureMinter(minter, amount)` gives `minter` the `MINTER_ROLE` if it does not have it yet and sets its allowance to `amount` wei. It replaces the allowance rather than adding to it. Emits `MinterConfigured(minter, amount)`.
-- `removeMinter(minter)` takes the role away and clears the allowance. Emits `MinterRemoved(minter)`, and reverts with `NotMinter(account)` for an account that is not a minter.
-- `minterAllowance(minter)` reads what is left and `isMinter(account)` reads the role.
-- Every `mint` uses up that much of the caller's allowance. A mint above it reverts with `MinterAllowanceExceeded(minter, allowance, amount)`. Burning does not give the allowance back, so once it runs out the master minter has to configure the minter again.
-
-`MASTER_MINTER_ROLE` becomes the admin of `MINTER_ROLE`, so `DEFAULT_ADMIN_ROLE` can no longer grant or revoke `MINTER_ROLE` directly. It stays the admin of `MASTER_MINTER_ROLE`, so it can appoint or replace the master minter (or grant the role to itself in an emergency). Losing `MINTER_ROLE` by any route (`removeMinter`, `revokeRole` or `renounceRole`) clears the allowance, so a minter added back starts from zero.
-
-`initializeV4(masterMinter, minters, allowances)` grants `MASTER_MINTER_ROLE` and configures the first minters. It runs once and only from `UPGRADER_ROLE`. Existing minters keep their role but have no allowance after the upgrade, so list them here to keep minting working:
-
-```bash
-LKRC_UPGRADE_CONTRACT=LKRCV4 \
-LKRC_UPGRADE_CALL_FN=initializeV4 \
-LKRC_UPGRADE_CALL_ARGS='["0xMasterMinter", ["0xMinter"], ["1000000000000000000000000"]]' \
-npm run upgrade:base-sepolia
-```
-
-Allowances are in wei, so pass them as strings; the example gives the minter 1,000,000 LKRC.
-
-#### EIP-3009 transfer authorizations
-
-V4 also adds [EIP-3009](https://eips.ethereum.org/EIPS/eip-3009), the gasless payment standard USDC uses (and which Coinbase's x402 builds on). The holder signs one specific transfer and someone else submits it and pays the gas:
-
-- `transferWithAuthorization(from, to, value, validAfter, validBefore, nonce, v, r, s)` can be submitted by anyone.
-- `receiveWithAuthorization(...)` takes the same arguments but only `to` may submit it, reverting with `CallerNotPayee(caller, payee)` otherwise. Use it when a contract pulls the payment, so nobody can take the signature from the mempool and submit it first without the contract's own logic running.
-- `cancelAuthorization(authorizer, nonce, v, r, s)` withdraws an unused authorization. It works while paused.
-- `authorizationState(authorizer, nonce)` is true once a nonce has been used or cancelled.
-
-`nonce` is any 32 random bytes the holder picks, not a counter, so several authorizations can be outstanding at once and used in any order. Each works once, only while `validAfter < block.timestamp < validBefore`. Each use emits `AuthorizationUsed(authorizer, nonce)` and each cancel `AuthorizationCanceled(authorizer, nonce)`. Reverts: `AuthorizationNotYetValid(validAfter)`, `AuthorizationExpired(validBefore)`, `AuthorizationAlreadyUsed(authorizer, nonce)` and `InvalidAuthorizationSignature()`. Smart accounts can sign through ERC-1271.
-
-The transfer goes through the same checks as any other: nothing moves while paused, the holder and the recipient must be on the whitelist (while it is on), and the holder, the recipient and the account submitting it must be off the blacklist. A transfer that fails leaves the nonce unused.
-
-The messages are signed under the same EIP-712 domain as `permit` (the token's name, version `1`, the chain and the proxy address):
-
-```text
-TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
-ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
-CancelAuthorization(address authorizer,bytes32 nonce)
-```
-
-### Spender V2: delegations by signature
-
-[`contracts/LKRCSpenderV2.sol`](contracts/LKRCSpenderV2.sol) is the second implementation of the spender. See [Delegated spending](#delegated-spending-lkrcspender). Upgrade it with the same script by setting `LKRC_UPGRADE_TARGET=spender`, which reads and writes `deployments/<network>.spender.json`:
-
-```bash
-LKRC_UPGRADE_TARGET=spender \
-LKRC_UPGRADE_CONTRACT=LKRCSpenderV2 \
-LKRC_UPGRADE_CALL_FN=initializeV2 \
-npm run upgrade:base-sepolia
-```
 
 ### Storage rules
 
@@ -336,16 +297,14 @@ npm run upgrade:base-sepolia
 A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. Before using it:
 
 - Get the contracts audited.
-- Give every role its own account. Put `DEFAULT_ADMIN_ROLE` on a multisig and `UPGRADER_ROLE` on a multisig behind a timelock.
+- Give every role its own account. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on a multisig behind a timelock.
+- Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters with allowances that match the reserves you hold.
 - Run static analysis, for example `slither . --filter-paths node_modules`.
 
 ## Project layout
 
 ```
-contracts/LKRC.sol        Token implementation (V1)
-contracts/LKRCV2.sol      V2 implementation: adds the transfer whitelist
-contracts/LKRCV3.sol      V3 implementation: adds permit and the whitelist switch
-contracts/LKRCV4.sol      V4 implementation: adds per-minter mint allowances and EIP-3009
+contracts/LKRC.sol        Token implementation
 contracts/LKRCSpender.sol Delegated spending of LKRC
 contracts/mocks/          Upgrade targets used only by the tests
 scripts/deploy.ts         Deploys the implementation and proxy

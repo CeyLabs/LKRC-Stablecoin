@@ -2,7 +2,7 @@ import { expect } from "chai";
 import type { Signer, TypedDataDomain } from "ethers";
 import { connectionPromise } from "./helpers/fixture.js";
 import { spenderFixture } from "./helpers/spenderFixture.js";
-import type { LKRCSpenderV2, LKRCV2, LKRCV3 } from "../types/ethers-contracts/index.js";
+import type { LKRCSpender } from "../types/ethers-contracts/index.js";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 const REF = "0x" + "11".repeat(32);
@@ -41,26 +41,21 @@ const SPEND = {
   ],
 };
 
-describe("LKRCSpenderV2 delegations by signature", function () {
+describe("LKRCSpender delegations by signature", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
     return BigInt(await networkHelpers.time.latest());
   }
 
-  /** The V1 spender fixture upgraded to V2, with the signing domain set in the same call. */
-  async function v2Fixture() {
+  /** The spender fixture, with helpers that sign under the spender's EIP-712 domain. */
+  async function sigFixture() {
     const base = await spenderFixture();
-    const { ethers, upgradesApi, spenderAddress, units, signers } = base;
-    const spender = (await upgradesApi.upgradeProxy(
-      spenderAddress,
-      await ethers.getContractFactory("LKRCSpenderV2", signers.upgrader),
-      { kind: "uups", call: { fn: "initializeV2", args: [] } },
-    )) as unknown as LKRCSpenderV2;
+    const { ethers, spender, spenderAddress, units } = base;
     const { chainId } = await ethers.provider.getNetwork();
     const domain: TypedDataDomain = { name: "LKRCSpender", version: "1", chainId, verifyingContract: spenderAddress };
 
     /** A delegation over `owner`'s tokens. Defaults: the platform executes, any payee, 100 per spend, 200 a day. */
-    function request(owner: string, opts: Partial<LKRCSpenderV2.DelegationRequestStruct> = {}) {
+    function request(owner: string, opts: Partial<LKRCSpender.DelegationRequestStruct> = {}) {
       return {
         owner,
         executor: ZERO,
@@ -109,77 +104,22 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     return { ...base, spender, domain, request, signCreate, signRevoke, signSpend };
   }
 
-  describe("upgrade", function () {
-    it("keeps delegations made before it and sets the signing domain", async function () {
-      const base = await spenderFixture();
-      const { ethers, upgradesApi, spenderAddress, proxyAddress, units, signers } = base;
-      const { alice, executor, merchant, admin, upgrader } = signers;
-      await base.spender
-        .connect(alice)
-        .createDelegation(executor.address, merchant.address, units(100n), units(200n), DAY, 0n);
-
-      const spender = (await upgradesApi.upgradeProxy(
-        spenderAddress,
-        await ethers.getContractFactory("LKRCSpenderV2", upgrader),
-        { kind: "uups", call: { fn: "initializeV2", args: [] } },
-      )) as unknown as LKRCSpenderV2;
-
-      expect(await spender.version()).to.equal("2");
-      expect(await spender.token()).to.equal(proxyAddress);
-      expect(await spender.nextDelegationId()).to.equal(2n);
-      expect((await spender.getDelegation(1n)).owner).to.equal(alice.address);
-      expect(await spender.hasRole(await spender.DEFAULT_ADMIN_ROLE(), admin.address)).to.equal(true);
-      expect(await spender.hasRole(await spender.EXECUTOR_ROLE(), executor.address)).to.equal(true);
-
-      const { chainId } = await ethers.provider.getNetwork();
-      expect(await spender.DOMAIN_SEPARATOR()).to.equal(
-        ethers.TypedDataEncoder.hashDomain({
-          name: "LKRCSpender",
-          version: "1",
-          chainId,
-          verifyingContract: spenderAddress,
-        }),
-      );
-
-      await spender.connect(executor).spend(1n, merchant.address, units(10n), REF);
-      expect(await base.token.balanceOf(merchant.address)).to.equal(units(10n));
-    });
-
-    it("passes the storage layout check against V1", async function () {
-      const { ethers, upgradesApi, spenderAddress } = await spenderFixture();
-      await upgradesApi.validateUpgrade(spenderAddress, await ethers.getContractFactory("LKRCSpenderV2"), {
-        kind: "uups",
-      });
-    });
-
-    it("runs initializeV2 only once, and only from UPGRADER_ROLE", async function () {
-      const { ethers, upgradesApi, spenderAddress, signers } = await spenderFixture();
-      const spender = (await upgradesApi.upgradeProxy(
-        spenderAddress,
-        await ethers.getContractFactory("LKRCSpenderV2", signers.upgrader),
-        { kind: "uups" },
-      )) as unknown as LKRCSpenderV2;
-
-      await expect(spender.connect(signers.admin).initializeV2())
-        .to.be.revertedWithCustomError(spender, "AccessControlUnauthorizedAccount")
-        .withArgs(signers.admin.address, await spender.UPGRADER_ROLE());
-      await spender.connect(signers.upgrader).initializeV2();
-      await expect(spender.connect(signers.upgrader).initializeV2()).to.be.revertedWithCustomError(
-        spender,
-        "InvalidInitialization",
-      );
-    });
-
-    it("locks the implementation against direct initialization", async function () {
-      const { ethers } = await spenderFixture();
-      const impl = await (await ethers.getContractFactory("LKRCSpenderV2")).deploy();
-      await expect(impl.initializeV2()).to.be.revertedWithCustomError(impl, "InvalidInitialization");
-    });
+  it("sets the signing domain at initialization", async function () {
+    const { ethers, spender, spenderAddress } = await sigFixture();
+    const { chainId } = await ethers.provider.getNetwork();
+    expect(await spender.DOMAIN_SEPARATOR()).to.equal(
+      ethers.TypedDataEncoder.hashDomain({
+        name: "LKRCSpender",
+        version: "1",
+        chainId,
+        verifyingContract: spenderAddress,
+      }),
+    );
   });
 
   describe("createDelegationBySig", function () {
     it("creates the owner's delegation from a signature that someone else submits", async function () {
-      const { spender, request, signCreate, units, signers } = await v2Fixture();
+      const { spender, request, signCreate, units, signers } = await sigFixture();
       const { alice, bob, executor, merchant } = signers;
       const req = request(alice.address, { executor: executor.address, payee: merchant.address });
       const { deadline, signature } = await signCreate(alice, req);
@@ -197,7 +137,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("accepts a signature only once", async function () {
-      const { spender, request, signCreate, signers } = await v2Fixture();
+      const { spender, request, signCreate, signers } = await sigFixture();
       const req = request(signers.alice.address);
       const { deadline, signature } = await signCreate(signers.alice, req);
       await spender.createDelegationBySig(req, deadline, signature);
@@ -209,7 +149,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("refuses a signature past its deadline", async function () {
-      const { spender, request, signCreate, signers } = await v2Fixture();
+      const { spender, request, signCreate, signers } = await sigFixture();
       const req = request(signers.alice.address);
       const deadline = (await latest()) - 1n;
       const { signature } = await signCreate(signers.alice, req, { deadline });
@@ -220,7 +160,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("refuses someone else's signature, any changed rule, another deadline and another domain", async function () {
-      const { spender, request, signCreate, domain, units, signers } = await v2Fixture();
+      const { spender, request, signCreate, domain, units, signers } = await sigFixture();
       const { alice, bob, merchant } = signers;
       const req = request(alice.address);
       const refused = (r: typeof req, deadline: bigint, signature: string) =>
@@ -249,7 +189,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("refuses the zero address as owner", async function () {
-      const { spender, request, signCreate, signers } = await v2Fixture();
+      const { spender, request, signCreate, signers } = await sigFixture();
       const req = request(ZERO);
       const { deadline, signature } = await signCreate(signers.alice, req);
       await expect(spender.createDelegationBySig(req, deadline, signature)).to.be.revertedWithCustomError(
@@ -259,7 +199,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("keeps the rules of createDelegation", async function () {
-      const { spender, request, signCreate, units, signers } = await v2Fixture();
+      const { spender, request, signCreate, units, signers } = await sigFixture();
       const { alice } = signers;
 
       const noLimit = request(alice.address, { maxPerSpend: 0n, periodLimit: 0n });
@@ -287,7 +227,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("leaves createDelegation as it was", async function () {
-      const { spender, units, signers } = await v2Fixture();
+      const { spender, units, signers } = await sigFixture();
       const { alice, executor, merchant } = signers;
       await spender
         .connect(alice)
@@ -299,7 +239,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
 
   describe("revokeDelegationBySig", function () {
     async function withDelegation() {
-      const f = await v2Fixture();
+      const f = await sigFixture();
       const req = f.request(f.signers.alice.address);
       const { deadline, signature } = await f.signCreate(f.signers.alice, req);
       await f.spender.createDelegationBySig(req, deadline, signature);
@@ -373,7 +313,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
 
   describe("spendBySig", function () {
     it("moves exactly the signed payment, submitted by someone else", async function () {
-      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { spender, token, signSpend, units, signers } = await sigFixture();
       const { alice, bob, merchant } = signers;
       const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
 
@@ -390,7 +330,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("accepts a signature only once", async function () {
-      const { spender, signSpend, units, signers } = await v2Fixture();
+      const { spender, signSpend, units, signers } = await sigFixture();
       const { alice, merchant } = signers;
       const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
       await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
@@ -401,7 +341,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("pays a reference only once per owner, even when it is signed again", async function () {
-      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { spender, token, signSpend, units, signers } = await sigFixture();
       const { alice, admin, merchant } = signers;
       const first = await signSpend(alice, alice.address, merchant.address, units(30n));
       await spender.spendBySig(alice.address, merchant.address, units(30n), REF, first.deadline, first.signature);
@@ -428,7 +368,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("refuses another recipient, amount, reference or deadline, and someone else's signature", async function () {
-      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { spender, token, signSpend, units, signers } = await sigFixture();
       const { alice, bob, merchant } = signers;
       const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
       const refused = (to: string, amount: bigint, ref: string, until: bigint, sig: string) =>
@@ -446,7 +386,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("refuses a signature past its deadline, a zero amount and the zero address", async function () {
-      const { spender, signSpend, units, signers } = await v2Fixture();
+      const { spender, signSpend, units, signers } = await sigFixture();
       const { alice, merchant } = signers;
 
       const deadline = (await latest()) - 1n;
@@ -468,7 +408,7 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
 
     it("does not move anything while paused, or beyond the owner's allowance", async function () {
-      const { spender, token, signSpend, units, signers } = await v2Fixture();
+      const { spender, token, signSpend, units, signers } = await sigFixture();
       const { alice, merchant, pauser } = signers;
 
       const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
@@ -489,21 +429,14 @@ describe("LKRCSpenderV2 delegations by signature", function () {
     });
   });
 
-  describe("with LKRC V3", function () {
+  describe("with the token permit", function () {
     it("moves a holder's tokens without the holder ever holding gas", async function () {
-      const f = await v2Fixture();
-      const { ethers, upgradesApi, proxyAddress, spender, spenderAddress, units, signers } = f;
-      const { admin, bob, carol, executor, upgrader } = signers;
+      const f = await sigFixture();
+      const { ethers, proxyAddress, spender, spenderAddress, token, units, signers } = f;
+      const { admin, bob, executor, whitelister } = signers;
       const holder = ethers.Wallet.createRandom();
 
-      await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV2", upgrader), {
-        kind: "uups",
-        call: { fn: "initializeV2", args: [carol.address, [admin.address, bob.address, holder.address]] },
-      });
-      const token = (await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV3", upgrader), {
-        kind: "uups",
-        call: { fn: "initializeV3", args: [] },
-      })) as unknown as LKRCV3 & LKRCV2;
+      await token.connect(whitelister).addToWhitelist(holder.address);
       await token.connect(admin).transfer(holder.address, units(500n));
 
       // The holder signs twice, off chain: the token's permit and the delegation.

@@ -5,28 +5,64 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {ERC20Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
+// solhint-disable-next-line max-line-length
+import {ERC20PermitUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20PermitUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
 /// @title LKRC - Sri Lankan Rupee stablecoin
-/// @notice ERC20 token with role based minting, pausing and blacklisting. It is deployed behind
-/// an ERC1967 proxy and upgraded through UUPS, so this contract is only ever used as the
-/// implementation and all state lives in the proxy.
+/// @notice ERC20 token with:
+/// - minting capped per minter by an allowance the master minter sets (as with USDC);
+/// - pause, blacklist (with `destroyBlackFunds`) and a transfer whitelist the admin can switch off;
+/// - EIP-2612 `permit` and EIP-3009 transfer authorizations, so holders can approve and pay by
+///   signature without gas in their wallet.
+/// It is deployed behind an ERC1967 proxy and upgraded through UUPS, so this contract is only
+/// ever used as the implementation and all state lives in the proxy.
 /// @dev Every storage variable, including the ones inherited from OpenZeppelin, lives in an
 /// ERC-7201 namespace. New variables must be appended to `LKRCStorage` (or to a new namespace)
 /// and never reordered.
-contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessControlUpgradeable, UUPSUpgradeable {
-    /// @notice Can mint new tokens and burn its own balance.
+contract LKRC is
+    Initializable,
+    ERC20Upgradeable,
+    ERC20PermitUpgradeable,
+    PausableUpgradeable,
+    AccessControlUpgradeable,
+    UUPSUpgradeable
+{
+    /// @notice Can mint up to its allowance, and burn its own balance.
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
+    /// @notice Adds and removes minters and sets how much each one may mint. Admin of MINTER_ROLE.
+    bytes32 public constant MASTER_MINTER_ROLE = keccak256("MASTER_MINTER_ROLE");
     /// @notice Can pause and unpause token movements.
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     /// @notice Can manage the blacklist and destroy blacklisted funds.
     bytes32 public constant BLACKLISTER_ROLE = keccak256("BLACKLISTER_ROLE");
+    /// @notice Can add and remove accounts from the transfer whitelist.
+    bytes32 public constant WHITELISTER_ROLE = keccak256("WHITELISTER_ROLE");
     /// @notice Can upgrade the implementation. Meant to be held by a multisig or timelock.
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
+
+    // The EIP-712 type strings are long by nature.
+    // solhint-disable gas-small-strings, max-line-length
+    bytes32 public constant TRANSFER_WITH_AUTHORIZATION_TYPEHASH = keccak256(
+        "TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
+    );
+    bytes32 public constant RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak256(
+        "ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
+    );
+    bytes32 public constant CANCEL_AUTHORIZATION_TYPEHASH = keccak256(
+        "CancelAuthorization(address authorizer,bytes32 nonce)"
+    );
+    // solhint-enable gas-small-strings, max-line-length
 
     /// @custom:storage-location erc7201:lkrc.storage.LKRC
     struct LKRCStorage {
         mapping(address account => bool) blacklisted;
+        mapping(address account => bool) whitelisted;
+        /// Stored as "disabled" so that the zero value keeps the whitelist on.
+        bool whitelistDisabled;
+        mapping(address minter => uint256) minterAllowance;
+        mapping(address authorizer => mapping(bytes32 nonce => bool)) authorizationUsed;
     }
 
     // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRC")) - 1)) & ~bytes32(uint256(0xff))
@@ -35,11 +71,33 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     event AddedToBlacklist(address indexed account);
     event RemovedFromBlacklist(address indexed account);
     event DestroyedBlackFunds(address indexed blackListedUser, uint256 balance);
+    event AddedToWhitelist(address indexed account);
+    event RemovedFromWhitelist(address indexed account);
+    /// @notice Emitted when DEFAULT_ADMIN_ROLE switches the transfer whitelist on or off.
+    event WhitelistEnabledUpdated(bool enabled);
+    /// @notice Emitted when the master minter adds a minter or sets its allowance.
+    event MinterConfigured(address indexed minter, uint256 minterAllowedAmount);
+    /// @notice Emitted when a minter loses MINTER_ROLE, by `removeMinter` or any other route.
+    event MinterRemoved(address indexed oldMinter);
+    /// @notice Emitted when an EIP-3009 authorization is used for a transfer.
+    event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce);
+    /// @notice Emitted when the holder cancels an EIP-3009 authorization before it is used.
+    event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce);
 
     error ZeroAddress();
     error AccountBlacklisted(address account);
     error AccountAlreadyBlacklisted(address account);
     error AccountNotBlacklisted(address account);
+    error AccountNotWhitelisted(address account);
+    error AccountAlreadyWhitelisted(address account);
+    error WhitelistEnabledUnchanged(bool enabled);
+    error MinterAllowanceExceeded(address minter, uint256 allowance, uint256 amount);
+    error NotMinter(address account);
+    error AuthorizationNotYetValid(uint256 validAfter);
+    error AuthorizationExpired(uint256 validBefore);
+    error AuthorizationAlreadyUsed(address authorizer, bytes32 nonce);
+    error InvalidAuthorizationSignature();
+    error CallerNotPayee(address caller, address payee);
 
     modifier notBlacklisted(address account) {
         _checkNotBlacklisted(account);
@@ -51,40 +109,48 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
         _disableInitializers();
     }
 
-    /// @notice Initializes the proxy. Can only be called once.
-    /// @param initialSupply Whole tokens (not wei) minted to `admin`.
-    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes every other role.
-    /// @param minter Receives MINTER_ROLE.
+    /// @notice Initializes the proxy. Can only be called once. The transfer whitelist starts on
+    /// and empty, and there are no minters until the master minter configures them.
+    /// @param initialSupply Whole tokens (not wei) minted to `admin`. The admin has to be
+    /// whitelisted before it can move them.
+    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes every role but MINTER_ROLE.
+    /// @param masterMinter Receives MASTER_MINTER_ROLE, which manages minters and their allowances.
     /// @param pauser Receives PAUSER_ROLE.
     /// @param blacklister Receives BLACKLISTER_ROLE.
+    /// @param whitelister Receives WHITELISTER_ROLE.
     /// @param upgrader Receives UPGRADER_ROLE.
     function initialize(
         uint256 initialSupply,
         address admin,
-        address minter,
+        address masterMinter,
         address pauser,
         address blacklister,
+        address whitelister,
         address upgrader
     ) external initializer {
         if (
             admin == address(0) ||
-            minter == address(0) ||
+            masterMinter == address(0) ||
             pauser == address(0) ||
             blacklister == address(0) ||
+            whitelister == address(0) ||
             upgrader == address(0)
         ) {
             revert ZeroAddress();
         }
 
         __ERC20_init("LKRC Token", "LKRC");
+        __ERC20Permit_init("LKRC Token");
         __Pausable_init();
         __AccessControl_init();
 
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _grantRole(MINTER_ROLE, minter);
+        _grantRole(MASTER_MINTER_ROLE, masterMinter);
         _grantRole(PAUSER_ROLE, pauser);
         _grantRole(BLACKLISTER_ROLE, blacklister);
+        _grantRole(WHITELISTER_ROLE, whitelister);
         _grantRole(UPGRADER_ROLE, upgrader);
+        _setRoleAdmin(MINTER_ROLE, MASTER_MINTER_ROLE);
 
         if (initialSupply > 0) {
             _mint(admin, initialSupply * 10 ** decimals());
@@ -95,14 +161,49 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     // Mint and burn
     // ------------------------------------------------------------------
 
-    /// @notice Mints `amount` (in wei) to `to`.
-    function mint(address to, uint256 amount) public virtual onlyRole(MINTER_ROLE) {
+    /// @notice Mints `amount` (in wei) to `to` and takes it off the caller's minter allowance.
+    function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        address minter = _msgSender();
+        uint256 allowance = $.minterAllowance[minter];
+        if (amount > allowance) revert MinterAllowanceExceeded(minter, allowance, amount);
+        unchecked {
+            $.minterAllowance[minter] = allowance - amount;
+        }
         _mint(to, amount);
     }
 
-    /// @notice Burns `amount` (in wei) from the caller's own balance.
+    /// @notice Burns `amount` (in wei) from the caller's own balance. Does not restore allowance.
     function burn(uint256 amount) external onlyRole(MINTER_ROLE) {
         _burn(_msgSender(), amount);
+    }
+
+    // ------------------------------------------------------------------
+    // Minter management
+    // ------------------------------------------------------------------
+
+    /// @notice Makes `minter` a minter, if it is not one yet, and sets the wei it may mint to
+    /// `minterAllowedAmount`. This replaces the allowance rather than adding to it.
+    function configureMinter(address minter, uint256 minterAllowedAmount) external onlyRole(MASTER_MINTER_ROLE) {
+        if (minter == address(0)) revert ZeroAddress();
+        _grantRole(MINTER_ROLE, minter);
+        _getLKRCStorage().minterAllowance[minter] = minterAllowedAmount;
+        emit MinterConfigured(minter, minterAllowedAmount);
+    }
+
+    /// @notice Takes MINTER_ROLE away from `minter` and clears its allowance.
+    function removeMinter(address minter) external onlyRole(MASTER_MINTER_ROLE) {
+        if (!_revokeRole(MINTER_ROLE, minter)) revert NotMinter(minter);
+    }
+
+    /// @notice Wei `minter` may still mint. Zero for an account that is not a minter.
+    function minterAllowance(address minter) external view returns (uint256) {
+        return _getLKRCStorage().minterAllowance[minter];
+    }
+
+    /// @notice Whether `account` holds MINTER_ROLE.
+    function isMinter(address account) external view returns (bool) {
+        return hasRole(MINTER_ROLE, account);
     }
 
     // ------------------------------------------------------------------
@@ -174,6 +275,153 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     }
 
     // ------------------------------------------------------------------
+    // Whitelist
+    // ------------------------------------------------------------------
+
+    function addToWhitelist(address account) external onlyRole(WHITELISTER_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.whitelisted[account]) revert AccountAlreadyWhitelisted(account);
+        $.whitelisted[account] = true;
+        emit AddedToWhitelist(account);
+    }
+
+    function removeFromWhitelist(address account) external onlyRole(WHITELISTER_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if (!$.whitelisted[account]) revert AccountNotWhitelisted(account);
+        $.whitelisted[account] = false;
+        emit RemovedFromWhitelist(account);
+    }
+
+    /// @notice Whitelists every account in `accounts`, skipping the ones already listed.
+    function addToWhitelistBatch(address[] calldata accounts) external onlyRole(WHITELISTER_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            if (!$.whitelisted[accounts[i]]) {
+                $.whitelisted[accounts[i]] = true;
+                emit AddedToWhitelist(accounts[i]);
+            }
+        }
+    }
+
+    /// @notice Removes every account in `accounts` from the whitelist, skipping the ones not listed.
+    function removeFromWhitelistBatch(address[] calldata accounts) external onlyRole(WHITELISTER_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            if ($.whitelisted[accounts[i]]) {
+                $.whitelisted[accounts[i]] = false;
+                emit RemovedFromWhitelist(accounts[i]);
+            }
+        }
+    }
+
+    function isWhitelisted(address account) external view returns (bool) {
+        return _getLKRCStorage().whitelisted[account];
+    }
+
+    /// @notice Switches the transfer whitelist on or off. Only DEFAULT_ADMIN_ROLE may call it.
+    /// While it is off, any two accounts may transfer to each other; pause and blacklist still
+    /// apply. The list itself is kept and WHITELISTER_ROLE can keep editing it, so switching it
+    /// back on restores the same rule.
+    function setWhitelistEnabled(bool enabled) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.whitelistDisabled != enabled) revert WhitelistEnabledUnchanged(enabled);
+        $.whitelistDisabled = !enabled;
+        emit WhitelistEnabledUpdated(enabled);
+    }
+
+    /// @notice Whether transfers need both sides on the whitelist. True after deployment.
+    function isWhitelistEnabled() external view returns (bool) {
+        return !_getLKRCStorage().whitelistDisabled;
+    }
+
+    // ------------------------------------------------------------------
+    // Signatures: EIP-2612 permit and EIP-3009 authorizations
+    // ------------------------------------------------------------------
+
+    /// @dev Same rule as `approve`: neither the owner nor the spender may be blacklisted. Without
+    /// this a blacklisted holder could still set an allowance by signature.
+    function permit(
+        address owner,
+        address spender,
+        uint256 value,
+        uint256 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) public virtual override notBlacklisted(owner) notBlacklisted(spender) {
+        super.permit(owner, spender, value, deadline, v, r, s);
+    }
+
+    /// @notice Moves `value` from `from` to `to` on `from`'s signature. Anyone may submit it.
+    /// Valid while `validAfter < block.timestamp < validBefore`, and only once per nonce.
+    /// @dev The signature is `v`, `r`, `s` over the EIP-712 `TransferWithAuthorization` message.
+    function transferWithAuthorization(
+        address from,
+        address to,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        _transferWithAuthorization(
+            TRANSFER_WITH_AUTHORIZATION_TYPEHASH,
+            from,
+            to,
+            value,
+            validAfter,
+            validBefore,
+            nonce,
+            abi.encodePacked(r, s, v)
+        );
+    }
+
+    /// @notice Same as `transferWithAuthorization`, but only `to` may submit it. Use this when
+    /// a contract pulls the payment, so nobody can watch the mempool and submit the signature
+    /// first without the contract's own logic running.
+    function receiveWithAuthorization(
+        address from,
+        address to,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        if (_msgSender() != to) revert CallerNotPayee(_msgSender(), to);
+        _transferWithAuthorization(
+            RECEIVE_WITH_AUTHORIZATION_TYPEHASH,
+            from,
+            to,
+            value,
+            validAfter,
+            validBefore,
+            nonce,
+            abi.encodePacked(r, s, v)
+        );
+    }
+
+    /// @notice Cancels an unused authorization on `authorizer`'s signature. Anyone may submit
+    /// it, and it works while paused so a holder can always withdraw what they signed.
+    function cancelAuthorization(address authorizer, bytes32 nonce, uint8 v, bytes32 r, bytes32 s) external {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.authorizationUsed[authorizer][nonce]) revert AuthorizationAlreadyUsed(authorizer, nonce);
+        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_AUTHORIZATION_TYPEHASH, authorizer, nonce)));
+        _checkAuthorizationSignature(authorizer, digest, abi.encodePacked(r, s, v));
+        $.authorizationUsed[authorizer][nonce] = true;
+        emit AuthorizationCanceled(authorizer, nonce);
+    }
+
+    /// @notice Whether `authorizer`'s `nonce` has been used or cancelled.
+    function authorizationState(address authorizer, bytes32 nonce) external view returns (bool) {
+        return _getLKRCStorage().authorizationUsed[authorizer][nonce];
+    }
+
+    // ------------------------------------------------------------------
     // ERC20 overrides
     // ------------------------------------------------------------------
 
@@ -187,19 +435,32 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
 
     /// @dev Single choke point for transfers, mints and burns.
     /// - Everything is blocked while paused.
-    /// - Transfers need the sender, the recipient and the caller (the spender in `transferFrom`)
-    ///   to be off the blacklist.
-    /// - Mints need the recipient to be off the blacklist.
-    /// - Burns skip the blacklist so `destroyBlackFunds` can wipe a blacklisted balance.
+    /// - Transfers need the sender, the recipient and the caller (the spender in `transferFrom`,
+    ///   the submitter of an authorization) to be off the blacklist, and, while the whitelist is
+    ///   on, the sender and the recipient to be on it.
+    /// - Mints need the recipient to be off the blacklist. They skip the whitelist.
+    /// - Burns skip both lists so `destroyBlackFunds` can wipe a blacklisted balance.
     function _update(address from, address to, uint256 value) internal virtual override whenNotPaused {
         if (to != address(0)) {
             _checkNotBlacklisted(to);
             if (from != address(0)) {
                 _checkNotBlacklisted(from);
                 _checkNotBlacklisted(_msgSender());
+                _checkWhitelisted(from, to);
             }
         }
         super._update(from, to, value);
+    }
+
+    /// @dev Clears the minter allowance whenever MINTER_ROLE is lost, whether through
+    /// `removeMinter`, `revokeRole` or `renounceRole`.
+    function _revokeRole(bytes32 role, address account) internal virtual override returns (bool) {
+        bool revoked = super._revokeRole(role, account);
+        if (revoked && role == MINTER_ROLE) {
+            delete _getLKRCStorage().minterAllowance[account];
+            emit MinterRemoved(account);
+        }
+        return revoked;
     }
 
     // ------------------------------------------------------------------
@@ -209,8 +470,50 @@ contract LKRC is Initializable, ERC20Upgradeable, PausableUpgradeable, AccessCon
     /// @dev Only UPGRADER_ROLE may point the proxy at a new implementation.
     function _authorizeUpgrade(address newImplementation) internal override onlyRole(UPGRADER_ROLE) {}
 
+    // ------------------------------------------------------------------
+    // Internals
+    // ------------------------------------------------------------------
+
+    function _transferWithAuthorization(
+        bytes32 typehash,
+        address from,
+        address to,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        bytes memory signature
+    ) private {
+        // solhint-disable-next-line not-rely-on-time, gas-strict-inequalities
+        if (block.timestamp <= validAfter) revert AuthorizationNotYetValid(validAfter);
+        // solhint-disable-next-line not-rely-on-time, gas-strict-inequalities
+        if (block.timestamp >= validBefore) revert AuthorizationExpired(validBefore);
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.authorizationUsed[from][nonce]) revert AuthorizationAlreadyUsed(from, nonce);
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(typehash, from, to, value, validAfter, validBefore, nonce))
+        );
+        _checkAuthorizationSignature(from, digest, signature);
+        $.authorizationUsed[from][nonce] = true;
+        emit AuthorizationUsed(from, nonce);
+        _transfer(from, to, value);
+    }
+
+    /// @dev Accepts an ECDSA signature from an EOA or an ERC-1271 signature from a contract.
+    function _checkAuthorizationSignature(address signer, bytes32 digest, bytes memory signature) private view {
+        if (!SignatureChecker.isValidSignatureNow(signer, digest, signature)) revert InvalidAuthorizationSignature();
+    }
+
     function _checkNotBlacklisted(address account) private view {
         if (_getLKRCStorage().blacklisted[account]) revert AccountBlacklisted(account);
+    }
+
+    /// @dev Reverts unless both `from` and `to` are whitelisted, while the whitelist is on.
+    function _checkWhitelisted(address from, address to) private view {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.whitelistDisabled) return;
+        if (!$.whitelisted[from]) revert AccountNotWhitelisted(from);
+        if (!$.whitelisted[to]) revert AccountNotWhitelisted(to);
     }
 
     function _getLKRCStorage() private pure returns (LKRCStorage storage $) {

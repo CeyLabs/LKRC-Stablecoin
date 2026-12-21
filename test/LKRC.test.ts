@@ -20,6 +20,8 @@ describe("LKRC", function () {
       expect(await token.hasRole(await token.PAUSER_ROLE(), signers.pauser.address)).to.equal(true);
       expect(await token.hasRole(await token.BLACKLISTER_ROLE(), signers.blacklister.address)).to.equal(true);
       expect(await token.hasRole(await token.UPGRADER_ROLE(), signers.upgrader.address)).to.equal(true);
+      expect(await token.hasRole(await token.MASTER_MINTER_ROLE(), signers.masterMinter.address)).to.equal(true);
+      expect(await token.hasRole(await token.WHITELISTER_ROLE(), signers.whitelister.address)).to.equal(true);
       expect(await token.hasRole(await token.MINTER_ROLE(), signers.admin.address)).to.equal(false);
     });
 
@@ -40,7 +42,7 @@ describe("LKRC", function () {
       const { token, signers } = await fixture();
       const a = signers.alice.address;
 
-      await expect(token.connect(signers.alice).initialize(1n, a, a, a, a, a)).to.be.revertedWithCustomError(
+      await expect(token.connect(signers.alice).initialize(1n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
         token,
         "InvalidInitialization",
       );
@@ -54,7 +56,7 @@ describe("LKRC", function () {
         "LKRC",
         await upgradesApi.erc1967.getImplementationAddress(proxyAddress),
       );
-      await expect(implementation.initialize(1n, a, a, a, a, a)).to.be.revertedWithCustomError(
+      await expect(implementation.initialize(1n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
         implementation,
         "InvalidInitialization",
       );
@@ -66,8 +68,8 @@ describe("LKRC", function () {
       const a = signers.alice.address;
       const LKRC = await ethers.getContractFactory("LKRC");
 
-      for (let i = 0; i < 5; i++) {
-        const roles = [a, a, a, a, a];
+      for (let i = 0; i < 6; i++) {
+        const roles = [a, a, a, a, a, a];
         roles[i] = ethers.ZeroAddress;
         await expect(upgradesApi.deployProxy(LKRC, [1n, ...roles], { kind: "uups" })).to.be.revertedWithCustomError(
           LKRC,
@@ -80,17 +82,17 @@ describe("LKRC", function () {
   describe("roles", function () {
     it("lets the admin grant and revoke roles, and nobody else", async function () {
       const { token, signers } = await fixture();
-      const MINTER_ROLE = await token.MINTER_ROLE();
+      const PAUSER_ROLE = await token.PAUSER_ROLE();
 
-      await expect(token.connect(signers.alice).grantRole(MINTER_ROLE, signers.alice.address))
+      await expect(token.connect(signers.alice).grantRole(PAUSER_ROLE, signers.alice.address))
         .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
         .withArgs(signers.alice.address, await token.DEFAULT_ADMIN_ROLE());
 
-      await token.connect(signers.admin).grantRole(MINTER_ROLE, signers.alice.address);
-      await token.connect(signers.alice).mint(signers.bob.address, 1n);
+      await token.connect(signers.admin).grantRole(PAUSER_ROLE, signers.alice.address);
+      await token.connect(signers.alice).pause();
 
-      await token.connect(signers.admin).revokeRole(MINTER_ROLE, signers.alice.address);
-      await expect(token.connect(signers.alice).mint(signers.bob.address, 1n)).to.be.revertedWithCustomError(
+      await token.connect(signers.admin).revokeRole(PAUSER_ROLE, signers.alice.address);
+      await expect(token.connect(signers.alice).unpause()).to.be.revertedWithCustomError(
         token,
         "AccessControlUnauthorizedAccount",
       );

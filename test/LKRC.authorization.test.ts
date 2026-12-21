@@ -1,7 +1,6 @@
 import { expect } from "chai";
 import type { Signer, TypedDataDomain } from "ethers";
-import { connectionPromise, fixture, units } from "./helpers/fixture.js";
-import type { LKRCV4 } from "../types/ethers-contracts/index.js";
+import { connectionPromise, units, whitelistOnly } from "./helpers/fixture.js";
 
 const AUTH_FIELDS = [
   { name: "from", type: "address" },
@@ -20,35 +19,20 @@ const CANCEL = {
   ],
 };
 
-describe("LKRCV4 EIP-3009 authorizations", function () {
+describe("LKRC EIP-3009 authorizations", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
     return BigInt(await networkHelpers.time.latest());
   }
 
   /**
-   * The V1 fixture upgraded through V2 and V3 to V4. carol whitelists; admin, alice and bob are
-   * whitelisted, carol is not. `relayer` submits signatures and is on no list.
+   * The fixture with only admin, alice and bob whitelisted, so `outsider` stands for any account
+   * off the list. `relayer` submits signatures and is on no list.
    */
-  async function v4Fixture() {
-    const base = await fixture();
-    const { ethers, upgradesApi, proxyAddress, signers } = base;
-    const { admin, alice, bob, carol, upgrader, minter } = signers;
-    const extra = await ethers.getSigners();
-    const masterMinter = extra[8];
-    const relayer = extra[10];
-    await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV2", upgrader), {
-      kind: "uups",
-      call: { fn: "initializeV2", args: [carol.address, [admin.address, alice.address, bob.address]] },
-    });
-    await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV3", upgrader), {
-      kind: "uups",
-      call: { fn: "initializeV3", args: [] },
-    });
-    const token = (await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV4", upgrader), {
-      kind: "uups",
-      call: { fn: "initializeV4", args: [masterMinter.address, [minter.address], [units(100n)]] },
-    })) as unknown as LKRCV4;
+  async function authFixture() {
+    const base = await whitelistOnly((s) => [s.admin, s.alice, s.bob]);
+    const { ethers, proxyAddress, token } = base;
+    const relayer = (await ethers.getSigners())[10]!;
     const { chainId } = await ethers.provider.getNetwork();
     const domain: TypedDataDomain = {
       name: await token.name(),
@@ -107,7 +91,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
 
   describe("transferWithAuthorization", function () {
     it("moves the tokens on the holder's signature, submitted by anyone, once", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, units(10n));
 
@@ -127,7 +111,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("accepts authorizations in any order", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const first = await signAuth(alice, bob.address, 1n);
       const second = await signAuth(alice, bob.address, 2n);
@@ -138,7 +122,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("only works strictly between validAfter and validBefore", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { networkHelpers } = await connectionPromise;
       const now = await latest();
@@ -159,7 +143,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("refuses a signature from someone else, a changed field, or the receive type", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
 
       const forged = await signAuth(bob, bob.address, 1n, { from: alice.address });
@@ -184,7 +168,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("refuses more than the holder's balance", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { args } = await signAuth(alice, bob.address, units(1_001n));
       await expect(token.connect(relayer).transferWithAuthorization(...args)).to.be.revertedWithCustomError(
@@ -194,11 +178,11 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("accepts an ERC-1271 smart account's signature", async function () {
-      const { token, ethers, signers, relayer, signAuth } = await v4Fixture();
-      const { alice, bob, carol } = signers;
+      const { token, ethers, signers, relayer, signAuth } = await authFixture();
+      const { alice, bob, whitelister } = signers;
       const wallet = await (await ethers.getContractFactory("ERC1271WalletMock")).deploy(alice.address);
       const walletAddress = await wallet.getAddress();
-      await token.connect(carol).addToWhitelist(walletAddress);
+      await token.connect(whitelister).addToWhitelist(walletAddress);
       await token.connect(alice).transfer(walletAddress, units(5n));
 
       const { args } = await signAuth(alice, bob.address, units(5n), { from: walletAddress });
@@ -210,7 +194,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
 
   describe("token rules still apply", function () {
     it("pause blocks it and leaves the nonce unused", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob, pauser } = signers;
       const { auth, args } = await signAuth(alice, bob.address, 1n);
 
@@ -226,7 +210,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("the blacklist covers the holder, the recipient and the submitter", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob, blacklister } = signers;
 
       for (const listed of [alice, bob, relayer]) {
@@ -240,23 +224,23 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("the whitelist covers the holder and the recipient, and follows the switch", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
-      const { admin, alice, carol } = signers;
-      const { args } = await signAuth(alice, carol.address, 1n);
+      const { token, signers, relayer, signAuth } = await authFixture();
+      const { admin, alice, outsider } = signers;
+      const { args } = await signAuth(alice, outsider.address, 1n);
 
       await expect(token.connect(relayer).transferWithAuthorization(...args))
         .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
-        .withArgs(carol.address);
+        .withArgs(outsider.address);
 
       await token.connect(admin).setWhitelistEnabled(false);
       await token.connect(relayer).transferWithAuthorization(...args);
-      expect(await token.balanceOf(carol.address)).to.equal(1n);
+      expect(await token.balanceOf(outsider.address)).to.equal(1n);
     });
   });
 
   describe("receiveWithAuthorization", function () {
     it("only the recipient may submit it", async function () {
-      const { token, signers, relayer, signAuth } = await v4Fixture();
+      const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, units(3n), { kind: "receive" });
 
@@ -276,7 +260,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("refuses a transfer-type signature", async function () {
-      const { token, signers, signAuth } = await v4Fixture();
+      const { token, signers, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { args } = await signAuth(alice, bob.address, 1n);
       await expect(token.connect(bob).receiveWithAuthorization(...args)).to.be.revertedWithCustomError(
@@ -288,7 +272,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
 
   describe("cancelAuthorization", function () {
     it("cancels an unused authorization so it can no longer be used", async function () {
-      const { token, signers, relayer, signAuth, signCancel } = await v4Fixture();
+      const { token, signers, relayer, signAuth, signCancel } = await authFixture();
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, 1n);
 
@@ -303,7 +287,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("refuses a used or already cancelled nonce", async function () {
-      const { token, signers, relayer, signAuth, signCancel } = await v4Fixture();
+      const { token, signers, relayer, signAuth, signCancel } = await authFixture();
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, 1n);
       await token.connect(relayer).transferWithAuthorization(...args);
@@ -314,7 +298,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("refuses someone else's signature", async function () {
-      const { token, ethers, signers, relayer, signCancel } = await v4Fixture();
+      const { token, ethers, signers, relayer, signCancel } = await authFixture();
       const { alice, bob } = signers;
       const nonce = ethers.hexlify(ethers.randomBytes(32));
       await expect(
@@ -323,7 +307,7 @@ describe("LKRCV4 EIP-3009 authorizations", function () {
     });
 
     it("works while paused", async function () {
-      const { token, ethers, signers, relayer, signCancel } = await v4Fixture();
+      const { token, ethers, signers, relayer, signCancel } = await authFixture();
       const { alice, pauser } = signers;
       const nonce = ethers.hexlify(ethers.randomBytes(32));
 

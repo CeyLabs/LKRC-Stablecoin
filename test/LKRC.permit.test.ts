@@ -1,7 +1,6 @@
 import { expect } from "chai";
 import type { Signer, TypedDataDomain } from "ethers";
 import { connectionPromise, fixture, INITIAL_SUPPLY, units } from "./helpers/fixture.js";
-import type { LKRCV2, LKRCV3 } from "../types/ethers-contracts/index.js";
 
 const PERMIT = {
   Permit: [
@@ -13,33 +12,16 @@ const PERMIT = {
   ],
 };
 
-describe("LKRCV3 permit", function () {
+describe("LKRC permit", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
     return BigInt(await networkHelpers.time.latest());
   }
 
-  /** The V1 fixture upgraded to V2 (carol whitelists; admin, alice and bob are whitelisted). */
-  async function v2Fixture() {
+  /** The fixture, with a signer for permits under the token's EIP-712 domain. */
+  async function permitFixture() {
     const base = await fixture();
-    const { ethers, upgradesApi, proxyAddress, signers } = base;
-    const { admin, alice, bob, carol, upgrader } = signers;
-    const token = (await upgradesApi.upgradeProxy(proxyAddress, await ethers.getContractFactory("LKRCV2", upgrader), {
-      kind: "uups",
-      call: { fn: "initializeV2", args: [carol.address, [admin.address, alice.address, bob.address]] },
-    })) as unknown as LKRCV2;
-    return { ...base, token };
-  }
-
-  /** V2 upgraded to V3, with the permit domain set in the same call. */
-  async function v3Fixture() {
-    const base = await v2Fixture();
-    const { ethers, upgradesApi, proxyAddress, signers } = base;
-    const token = (await upgradesApi.upgradeProxy(
-      proxyAddress,
-      await ethers.getContractFactory("LKRCV3", signers.upgrader),
-      { kind: "uups", call: { fn: "initializeV3", args: [] } },
-    )) as unknown as LKRCV3;
+    const { ethers, proxyAddress, token } = base;
     const { chainId } = await ethers.provider.getNetwork();
     const domain: TypedDataDomain = {
       name: await token.name(),
@@ -67,17 +49,9 @@ describe("LKRCV3 permit", function () {
     return { ...base, token, domain, sign };
   }
 
-  describe("upgrade", function () {
-    it("keeps V1 and V2 state and names the permit domain after the token", async function () {
-      const { token, proxyAddress, ethers, signers } = await v3Fixture();
-      const { alice, carol, minter } = signers;
-
-      expect(await token.version()).to.equal("3");
-      expect(await token.totalSupply()).to.equal(units(INITIAL_SUPPLY));
-      expect(await token.balanceOf(alice.address)).to.equal(units(1_000n));
-      expect(await token.hasRole(await token.MINTER_ROLE(), minter.address)).to.equal(true);
-      expect(await token.hasRole(await token.WHITELISTER_ROLE(), carol.address)).to.equal(true);
-      expect(await token.isWhitelisted(alice.address)).to.equal(true);
+  describe("domain", function () {
+    it("names the permit domain after the token", async function () {
+      const { token, proxyAddress, ethers } = await permitFixture();
 
       const { chainId } = await ethers.provider.getNetwork();
       const domain = await token.eip712Domain();
@@ -94,40 +68,11 @@ describe("LKRCV3 permit", function () {
         }),
       );
     });
-
-    it("passes the storage layout check against V2", async function () {
-      const { ethers, upgradesApi, proxyAddress } = await v2Fixture();
-      await upgradesApi.validateUpgrade(proxyAddress, await ethers.getContractFactory("LKRCV3"), { kind: "uups" });
-    });
-
-    it("runs initializeV3 only once, and only from UPGRADER_ROLE", async function () {
-      const { ethers, upgradesApi, proxyAddress, signers } = await v2Fixture();
-      const token = (await upgradesApi.upgradeProxy(
-        proxyAddress,
-        await ethers.getContractFactory("LKRCV3", signers.upgrader),
-        { kind: "uups" },
-      )) as unknown as LKRCV3;
-
-      await expect(token.connect(signers.admin).initializeV3())
-        .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
-        .withArgs(signers.admin.address, await token.UPGRADER_ROLE());
-      await token.connect(signers.upgrader).initializeV3();
-      await expect(token.connect(signers.upgrader).initializeV3()).to.be.revertedWithCustomError(
-        token,
-        "InvalidInitialization",
-      );
-    });
-
-    it("locks the implementation against direct initialization", async function () {
-      const { ethers } = await fixture();
-      const impl = await (await ethers.getContractFactory("LKRCV3")).deploy();
-      await expect(impl.initializeV3()).to.be.revertedWithCustomError(impl, "InvalidInitialization");
-    });
   });
 
   describe("permit", function () {
     it("sets the allowance from a signature that someone else submits", async function () {
-      const { token, sign, signers } = await v3Fixture();
+      const { token, sign, signers } = await permitFixture();
       const { alice, bob, carol } = signers;
       const p = await sign(alice, bob.address, units(50n));
 
@@ -139,10 +84,10 @@ describe("LKRCV3 permit", function () {
     });
 
     it("lets a holder with no gas approve, and the spender then moves the tokens", async function () {
-      const { token, sign, ethers, signers } = await v3Fixture();
+      const { token, sign, ethers, signers } = await permitFixture();
       const { admin, bob, carol } = signers;
       const holder = ethers.Wallet.createRandom();
-      await token.connect(carol).addToWhitelist(holder.address);
+      await token.connect(signers.whitelister).addToWhitelist(holder.address);
       await token.connect(admin).transfer(holder.address, units(10n));
       expect(await ethers.provider.getBalance(holder.address)).to.equal(0n);
 
@@ -155,7 +100,7 @@ describe("LKRCV3 permit", function () {
     });
 
     it("accepts a signature only once", async function () {
-      const { token, sign, signers } = await v3Fixture();
+      const { token, sign, signers } = await permitFixture();
       const { alice, bob } = signers;
       const p = await sign(alice, bob.address, units(50n));
       await token.permit(alice.address, bob.address, units(50n), p.deadline, p.v, p.r, p.s);
@@ -166,7 +111,7 @@ describe("LKRCV3 permit", function () {
     });
 
     it("refuses a signature past its deadline", async function () {
-      const { token, sign, signers } = await v3Fixture();
+      const { token, sign, signers } = await permitFixture();
       const { alice, bob } = signers;
       const deadline = (await latest()) - 1n;
       const p = await sign(alice, bob.address, units(50n), { deadline });
@@ -177,7 +122,7 @@ describe("LKRCV3 permit", function () {
     });
 
     it("refuses someone else's signature, a changed amount and another domain", async function () {
-      const { token, sign, domain, signers } = await v3Fixture();
+      const { token, sign, domain, signers } = await permitFixture();
       const { alice, bob } = signers;
 
       const forged = await sign(bob, bob.address, units(50n), { nonce: 0n });
@@ -198,7 +143,7 @@ describe("LKRCV3 permit", function () {
     });
 
     it("refuses a blacklisted owner or spender, like approve", async function () {
-      const { token, sign, signers } = await v3Fixture();
+      const { token, sign, signers } = await permitFixture();
       const { alice, bob, blacklister } = signers;
 
       const p = await sign(alice, bob.address, units(50n));
@@ -218,7 +163,7 @@ describe("LKRCV3 permit", function () {
     });
 
     it("only sets an allowance: the transfer still needs both sides whitelisted and the token unpaused", async function () {
-      const { token, sign, ethers, signers } = await v3Fixture();
+      const { token, sign, ethers, signers } = await permitFixture();
       const { alice, bob, pauser } = signers;
       const stranger = ethers.Wallet.createRandom().address;
       const p = await sign(alice, bob.address, units(50n));
