@@ -29,7 +29,7 @@ Role: `MINTER_ROLE`.
 await token.connect(minter).mint(recipient, ethers.parseUnits("1000", 18));
 ```
 
-A mint reverts when the amount exceeds the minter's allowance, when the whitelist is on and the recipient is not listed, when the recipient is blacklisted, or while the token is paused.
+A mint reverts when the amount exceeds the minter's allowance, when the whitelist is on and the recipient is not listed, when the recipient or the minter is blacklisted, or while the token is paused.
 
 ## Burning
 
@@ -90,7 +90,7 @@ Role: `BLACKLISTER_ROLE`.
 - `addToBlacklistBatch(accounts)` and `removeFromBlacklistBatch(accounts)` change many. Use the batch call when one party controls several accounts, so they are frozen together.
 - `destroyBlackFunds(account)` burns the whole balance of a blacklisted account. Record the amount from the `DestroyedBlackFunds` event against reserves.
 
-Blacklist first and notify the account holder afterwards. Blacklisting does not remove roles: if the account is a minter, also call `removeMinter`.
+Blacklist first and notify the account holder afterwards. Blacklisting does not remove roles. A blacklisted minter cannot mint, but keeps its role and allowance, so also call `removeMinter`.
 
 ## Emergency pause
 

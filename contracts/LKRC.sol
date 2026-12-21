@@ -163,11 +163,13 @@ contract LKRC is
 
     /// @notice Mints `amount` (in wei) to `to` and takes it off the caller's minter allowance.
     /// While the whitelist is on, `to` must be whitelisted, so new tokens only ever reach an
-    /// account that can move them.
+    /// account that can move them. A blacklisted minter cannot mint, even though it still holds
+    /// the role and its allowance: blacklisting stops it at once, and `removeMinter` ends it.
     function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
         LKRCStorage storage $ = _getLKRCStorage();
-        if (!$.whitelistDisabled && !$.whitelisted[to]) revert AccountNotWhitelisted(to);
         address minter = _msgSender();
+        _checkNotBlacklisted(minter);
+        if (!$.whitelistDisabled && !$.whitelisted[to]) revert AccountNotWhitelisted(to);
         uint256 allowance = $.minterAllowance[minter];
         if (amount > allowance) revert MinterAllowanceExceeded(minter, allowance, amount);
         unchecked {

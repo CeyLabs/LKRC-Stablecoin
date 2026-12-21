@@ -81,6 +81,7 @@ LKRC                               LKRCSpender
 - [ ] Losing `MINTER_ROLE` by any route (`removeMinter`, `revokeRole`, `renounceRole`) clears the allowance.
 - [ ] `configureMinter` replaces the allowance. A reduction can be front-run by the minter, so reduce by removing the minter first.
 - [ ] `mint` applies the recipient rules the README states for the blacklist and the whitelist.
+- [ ] `mint` refuses a blacklisted minter.
 - [ ] `burn` only burns the caller's own balance.
 - [ ] `destroyBlackFunds` only works on a blacklisted account, and reverts while the token is paused.
 

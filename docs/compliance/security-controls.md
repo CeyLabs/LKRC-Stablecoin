@@ -15,11 +15,11 @@ While the whitelist is on, a transfer goes through only when both the sender and
 
 ### Blacklist
 
-A blacklisted account cannot send, receive, be minted to, approve, be approved, or submit a transfer on someone else's behalf.
+A blacklisted account cannot send, receive, mint, be minted to, approve, be approved, or submit a transfer on someone else's behalf.
 
 - `BLACKLISTER_ROLE` adds and removes accounts, one at a time or in batches.
 - `destroyBlackFunds(account)` burns the whole balance of a blacklisted account and emits `DestroyedBlackFunds`. It reduces total supply, so reserves must be reconciled off-chain.
-- Blacklisting does not suspend a role. To stop a minter, call `removeMinter` as well.
+- Blacklisting does not remove a role. A blacklisted minter cannot mint, but it keeps `MINTER_ROLE` and its allowance, so call `removeMinter` as well to end it for good. Other roles, such as pauser or whitelister, keep working for a blacklisted holder until revoked.
 
 ### Pause
 
