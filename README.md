@@ -2,6 +2,13 @@
 
 LKRC is a Sri Lankan Rupee stablecoin. It is an ERC20 token with capped, role based minting, pausing, a blacklist, a transfer whitelist, and gasless approvals and payments by signature (EIP-2612 and EIP-3009). It is deployed behind an upgradeable proxy and aimed mainly at [Base](https://base.org).
 
+The repository has two contracts:
+
+- **[`LKRC`](contracts/LKRC.sol)**, the token itself. See [Architecture](#architecture) below.
+- **[`LKRCSpender`](contracts/LKRCSpender.sol)**, which lets holders delegate limited, revocable spending of their LKRC to a payments backend, and lets a relayer submit payments the holder signed so their wallet needs no gas. See [Delegated spending](#delegated-spending-lkrcspender).
+
+Each sits behind its own UUPS proxy, with its own roles and pause switch.
+
 > This is a proof of concept. It has not been audited. Do not use it to hold real value.
 
 ## Architecture
@@ -32,8 +39,8 @@ The admin holds no other role by default, so it cannot mint, whitelist or upgrad
 ### Behaviour
 
 - **Pause** blocks transfers, mints and burns (including `destroyBlackFunds`). Approvals, role changes, list changes and `cancelAuthorization` still work while paused.
-- **Blacklist** blocks transfers when the sender, the recipient or the caller (the spender in `transferFrom`, the submitter of an authorization) is listed. It also blocks approvals and permits from or to a listed account, and minting to one.
-- **`destroyBlackFunds`** burns the whole balance of a blacklisted account.
+- **Blacklist** is managed by `BLACKLISTER_ROLE` with `addToBlacklist`, `removeFromBlacklist`, `addToBlacklistBatch(address[])` and `removeFromBlacklistBatch(address[])` (the batch versions skip accounts already in the state asked for). `isBlacklisted(account)` (or `blacklist(account)`) reads it. It blocks transfers when the sender, the recipient or the caller (the spender in `transferFrom`, the submitter of an authorization) is listed. It also blocks approvals and permits from or to a listed account, and minting to one.
+- **`destroyBlackFunds(account)`** burns the whole balance of a blacklisted account and emits `DestroyedBlackFunds(account, amount)`.
 - **Whitelist**: a transfer (including `transferFrom` and EIP-3009) only goes through when both the sender and the recipient are whitelisted. It starts on and empty. Mints and burns skip it.
 - **Initial supply** is given in whole tokens and minted to the admin, who has to be whitelisted before moving it. The token has 18 decimals. For mainnet, leave it at 0 and mint through a minter.
 
@@ -87,14 +94,39 @@ CancelAuthorization(address authorizer,bytes32 nonce)
 
 ## Delegated spending (`LKRCSpender`)
 
-[`contracts/LKRCSpender.sol`](contracts/LKRCSpender.sol) lets a holder delegate spending of their LKRC so that a backend can pull payments from their wallet on demand (subscriptions, bill payments, merchant top-ups) without the holder signing each one. It never holds tokens: each spend moves them straight from the holder to the recipient with `transferFrom`. Like the token, it sits behind a UUPS proxy, so holders' allowances survive upgrades.
+[`contracts/LKRCSpender.sol`](contracts/LKRCSpender.sol) lets a holder hand out limited, revocable permission to spend their LKRC, so a backend can pull payments from their wallet on demand (subscriptions, bill payments, merchant top-ups) without the holder signing each one. It also takes one-off payments signed by the holder, so a relayer can move them without the holder's wallet ever needing ETH.
 
-### Flow
+It is a separate contract from the token, with its own proxy, roles and pause switch:
 
-1. The holder calls `approve(spenderProxy, cap)` on the token. That allowance is the hard ceiling across all of their delegations.
-2. The holder calls `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)` and gets back an id.
+| Contract | What it is | Changes on upgrade |
+| --- | --- | --- |
+| Spender proxy (`ERC1967Proxy`) | The address holders approve on the token and every integration calls. Holds every delegation, nonce and used payment reference. | Never |
+| Implementation ([`contracts/LKRCSpender.sol`](contracts/LKRCSpender.sol)) | The logic. UUPS, like the token, restricted to its own `UPGRADER_ROLE`. | Replaced |
+
+Because holders approve the proxy, their allowances and delegations survive upgrades. State lives in the ERC-7201 namespace `lkrc.storage.LKRCSpender`.
+
+The spender never holds tokens. Every payment is a single `transferFrom(holder, recipient, amount)` on the token, so it is limited by three things at once:
+
+1. The holder's token **allowance** to the spender proxy. This is the hard ceiling across all of the holder's delegations and signed payments together. Setting it to zero stops everything immediately.
+2. The **delegation's rules** (for `spend`) or the **holder's signature** (for `spendBySig`).
+3. The **token's own rules**: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. While the whitelist is on, the holder and the recipient must be on it. The spender contract does not need to be whitelisted, since the whitelist checks only the sender and the recipient.
+
+### Two ways to pay
+
+| | Delegation + `spend` | `spendBySig` |
+| --- | --- | --- |
+| Use for | Recurring or on-demand payments: subscriptions, bills, top-ups | One payment of a known amount to a known recipient |
+| Holder signs | Once, when the delegation is created | Every payment |
+| Who submits | The executor named in the delegation (or any `EXECUTOR_ROLE` holder) | Anyone (a relayer) |
+| Limits | Per spend, per period, expiry, fixed payee | Exactly the amount and recipient signed |
+| Replay protection | Optional `paymentRef`, once per delegation | Signature nonce, plus an optional `paymentRef` once per holder |
+
+### Flow with a delegation
+
+1. The holder calls `approve(spenderProxy, cap)` on the token, or signs a `permit` for it.
+2. The holder calls `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)`, or signs a `CreateDelegation` message for a relayer to submit. They get back a delegation id (ids start at 1).
 3. The executor calls `spend(id, to, amount, paymentRef)` whenever a payment is due.
-4. The holder stops it with `revokeDelegation(id)`, or stops everything by setting their allowance to zero.
+4. The holder stops it with `revokeDelegation(id)` (or a signed `RevokeDelegation`), or stops everything by setting their allowance to zero.
 
 ### Delegation rules
 
@@ -102,27 +134,48 @@ CancelAuthorization(address authorizer,bytes32 nonce)
 | --- | --- |
 | `executor` | The only address that may call `spend`. `address(0)` means any holder of `EXECUTOR_ROLE`, so the platform can rotate its keys without holders delegating again. |
 | `payee` | The only allowed recipient. `address(0)` lets the executor choose the recipient, which gives the executor much more power: use it only for a trusted platform executor. |
-| `maxPerSpend` | Most one `spend` may move. `0` means only `periodLimit` applies. |
+| `maxPerSpend` | Most one `spend` may move. `0` means only `periodLimit` applies. Must not be above `periodLimit`. |
 | `periodLimit` | Most that may be spent per window. Must be above zero. |
-| `period` | Window length in seconds. Windows run back to back from the creation time, so a monthly plan resets on the same boundary each time. `0` makes `periodLimit` a lifetime cap. |
-| `validUntil` | Unix time after which the delegation stops working. `0` means no expiry. |
+| `period` | Window length in seconds. `0` makes `periodLimit` a lifetime cap. |
+| `validUntil` | Unix time after which the delegation stops working. `0` means no expiry. Must be in the future when the delegation is created. |
 
-A non-zero `paymentRef` (an invoice or order id, for example) can be used only once per delegation, so a retried request cannot charge twice. `spendable(id)` returns what one `spend` could move right now, taking the limits, the allowance and the balance into account.
+Creating a delegation with `periodLimit == 0` or `maxPerSpend > periodLimit` reverts with `InvalidLimits()`, and a `validUntil` that is not in the future reverts with `InvalidExpiry()`. A delegation cannot be edited: to change its rules, revoke it and create a new one. A revoke is final.
 
-The token's own rules still apply on every spend: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. While the whitelist is on, the holder and the recipient must also be on it. The spender contract itself does not need to be, since the whitelist checks only the sender and the recipient.
+**Spending windows.** Windows run back to back from the moment the delegation was created, in fixed steps of `period` seconds. A delegation created at 10:00 with `period = 86400` resets at 10:00 every day. A "monthly" plan is a fixed number of seconds (for example 30 days, `2592000`), not a calendar month, so it drifts against calendar dates. Unused allowance does not carry over to the next window, and windows with no spends are skipped over.
+
+**What `spend` checks**, in this order, and the error each one raises:
+
+| Check | Error |
+| --- | --- |
+| The spender is not paused | `EnforcedPause()` |
+| The delegation exists | `DelegationNotFound(id)` |
+| It is not revoked | `DelegationIsRevoked(id)` |
+| The caller is its executor (or holds `EXECUTOR_ROLE` when `executor` is unset) | `NotExecutor(id, caller)` |
+| It has not expired | `DelegationExpired(id)` |
+| `to` is not zero and is the payee, if one is set | `ZeroAddress()`, `PayeeNotAllowed(id, to)` |
+| `amount` is above zero and within `maxPerSpend` | `ZeroAmount()`, `PerSpendLimitExceeded(id, amount, maxPerSpend)` |
+| A non-zero `paymentRef` was not used on this delegation before | `PaymentRefAlreadyUsed(id, paymentRef)` |
+| `amount` fits in what is left of the current window | `PeriodLimitExceeded(id, amount, available)` |
+| The token transfer succeeds (allowance, balance, token rules) | The token's error, for example `ERC20InsufficientAllowance` or `AccountNotWhitelisted` |
+
+A failed spend changes nothing: the payment reference stays unused and the window's total is not touched.
+
+**Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be used only once per delegation, so a backend that retries a request cannot charge twice. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(id, paymentRef)` tells you whether one has been used.
+
+**Before charging**, `spendable(id)` returns the most one `spend` could move right now: the smallest of what the per-spend and window limits leave, the holder's allowance to the spender and the holder's balance. It returns 0 for a revoked or expired delegation and while the spender is paused. It does not check the token's pause, blacklist or whitelist, so a spend can still fail on those.
 
 ### Without gas in the holder's wallet
 
-The spender lets the holder do steps 1, 2 and 4 by signing messages instead of sending transactions, so their wallet never needs ETH. A relayer submits the signatures and pays the gas:
+The holder can do every step by signing EIP-712 messages instead of sending transactions. A relayer submits them and pays the gas:
 
 1. The holder signs the token's `permit` for the spender proxy, and the relayer submits it.
-2. The holder signs a `CreateDelegation` message (EIP-712), and the relayer calls `createDelegationBySig(request, deadline, signature)`. `request` holds the owner and the same six rules as `createDelegation`.
+2. The holder signs a `CreateDelegation` message, and the relayer calls `createDelegationBySig(request, deadline, signature)`. `request` is a `DelegationRequest`: the `owner` plus the same six rules as `createDelegation`. It returns the new id, which is also in the `DelegationCreated` event.
 3. The executor calls `spend` as before.
-4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`. It works while paused, like `revokeDelegation`.
+4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`.
 
-For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else, a non-zero `paymentRef` is paid only once per holder, and it stops while the spender is paused.
+For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else. A non-zero `paymentRef` can be paid only once per holder through `spendBySig` (`SigPaymentRefAlreadyUsed(owner, paymentRef)` otherwise, and `isSigPaymentRefUsed(owner, paymentRef)` reads it). These references are kept apart from the delegations' references. The holder must still have approved the spender on the token.
 
-The signed types, under the domain `LKRCSpender`, version `1`, the chain and the spender proxy address:
+The signed types, under the domain name `LKRCSpender`, version `1`, the chain id and the spender proxy address (`DOMAIN_SEPARATOR()` returns it):
 
 ```text
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
@@ -130,29 +183,131 @@ RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
 Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
 ```
 
-`nonce` is the holder's `nonces(owner)` on the spender (its own counter, separate from the token's permit nonce). Each accepted signature uses one up, so a signature works once and signatures must be submitted in the order they were signed. A signature is refused after its `deadline`, with any field changed, or on another chain or contract. Smart accounts can sign through ERC-1271.
+`CREATE_DELEGATION_TYPEHASH`, `REVOKE_DELEGATION_TYPEHASH` and `SPEND_TYPEHASH` are public constants with the hashes of these strings.
+
+**Nonces.** `nonce` is the holder's `nonces(owner)` on the spender. It is a counter shared by all three message types and separate from the token's permit nonce. Each accepted signature uses one up, so a signature works once, and signatures must be submitted in the order they were signed: if a relayer holds two signed messages, the second fails until the first has gone through.
+
+**Rejections.** A signature submitted after its `deadline` reverts with `SignatureExpired(deadline)`. One that does not match (a field changed, the wrong nonce, another chain or contract, or the wrong signer) reverts with `InvalidSignature(owner)`. Smart accounts sign through ERC-1271.
+
+Signing with ethers v6:
+
+```ts
+const domain = {
+  name: "LKRCSpender",
+  version: "1",
+  chainId: (await provider.getNetwork()).chainId,
+  verifyingContract: spenderProxy,
+};
+const types = {
+  CreateDelegation: [
+    { name: "owner", type: "address" },
+    { name: "executor", type: "address" },
+    { name: "payee", type: "address" },
+    { name: "maxPerSpend", type: "uint256" },
+    { name: "periodLimit", type: "uint256" },
+    { name: "period", type: "uint64" },
+    { name: "validUntil", type: "uint64" },
+    { name: "nonce", type: "uint256" },
+    { name: "deadline", type: "uint256" },
+  ],
+};
+const request = {
+  owner: holder.address,
+  executor: ethers.ZeroAddress, // any EXECUTOR_ROLE holder
+  payee: merchant,
+  maxPerSpend: ethers.parseUnits("5000", 18),
+  periodLimit: ethers.parseUnits("5000", 18),
+  period: 30n * 24n * 3600n,
+  validUntil: 0n,
+};
+const nonce = await spender.nonces(holder.address);
+const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+const signature = await holder.signTypedData(domain, types, { ...request, nonce, deadline });
+
+// The relayer submits it:
+await spender.connect(relayer).createDelegationBySig(request, deadline, signature);
+```
 
 A delegation by signature gives exactly what the holder signed and no more, but note what the combination allows: with `executor` and `payee` both left as `address(0)`, any `EXECUTOR_ROLE` holder can send the holder's tokens to any whitelisted wallet within the limits. Guard those keys accordingly.
 
+### Pausing
+
+`PAUSER_ROLE` can `pause` the spender, which stops `spend` and `spendBySig`. Creating and revoking delegations, by transaction or by signature, still work while it is paused, so holders can always withdraw permission. Pausing the token also stops every spend, since the transfer itself is refused.
+
 ### Roles
 
-| Role | Can do |
+| Role | Can do | Suggested holder in production |
+| --- | --- | --- |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role | Multisig |
+| `EXECUTOR_ROLE` | Call `spend` on delegations that leave `executor` unset. Not granted at initialization. | The payments backend's hot keys |
+| `PAUSER_ROLE` | `pause` and `unpause` all spends | Operations account that can react quickly |
+| `UPGRADER_ROLE` | Upgrade the implementation | Multisig behind a timelock |
+
+Nobody but the holder can revoke a delegation or change its rules, the admin included. Revoking `EXECUTOR_ROLE` from a key stops it from spending on platform managed delegations; delegations that name an `executor` directly are not affected by roles.
+
+`initialize(token, admin, pauser, upgrader)` sets the token address (the LKRC proxy) and grants the three roles. It reverts with `ZeroAddress()` if any of them is zero.
+
+### Reference
+
+Functions:
+
+| Function | Who | What it does |
+| --- | --- | --- |
+| `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)` | Holder | Creates a delegation over the caller's tokens and returns its id |
+| `createDelegationBySig(request, deadline, signature)` | Anyone | Same, from the holder's signature |
+| `revokeDelegation(id)` | Holder | Revokes for good |
+| `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
+| `spend(id, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
+| `spendBySig(owner, to, amount, paymentRef, deadline, signature)` | Anyone | Pays one payment the holder signed |
+| `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
+| `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
+
+Views:
+
+| Function | Returns |
 | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role |
-| `EXECUTOR_ROLE` | Call `spend` on delegations that leave `executor` unset |
-| `PAUSER_ROLE` | `pause` and `unpause` all spends. Creating and revoking delegations still work while paused. |
-| `UPGRADER_ROLE` | Upgrade the implementation |
+| `token()` | The LKRC proxy the spender pulls from |
+| `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. The last two window fields are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
+| `spendable(id)` | Most one `spend` could move now (see above) |
+| `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
+| `isPaymentRefUsed(id, paymentRef)` | Whether a reference was used on a delegation |
+| `isSigPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference through `spendBySig` |
+| `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
+| `nonces(owner)` | The holder's next signature nonce |
+| `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
+| `paused()`, `hasRole(role, account)` | Pause state and roles |
 
-Nobody but the holder can revoke a delegation or change its rules, the admin included.
+Events:
 
-### Deploying
+| Event | When |
+| --- | --- |
+| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation was created, by transaction or signature. `id`, `owner` and `executor` are indexed. |
+| `DelegationRevoked(id, owner)` | A delegation was revoked |
+| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens. `id`, `owner` and `to` are indexed. |
+| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens. `owner` and `to` are indexed. |
+
+Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
+
+Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(id, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)` and `SigPaymentRefAlreadyUsed(owner, paymentRef)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
+
+### Deploying the spender
+
+Deploy the token first. Then:
 
 ```bash
 npm run deploy-spender:local          # dry run, deploys a throwaway token too
 npm run deploy-spender:base-sepolia
 ```
 
-The token address defaults to the proxy in `deployments/<network>.json` (set `LKRC_SPENDER_TOKEN` to override). Roles are set with `LKRC_SPENDER_ADMIN`, `LKRC_SPENDER_PAUSER` and `LKRC_SPENDER_UPGRADER`, and `LKRC_SPENDER_EXECUTOR` optionally gets `EXECUTOR_ROLE`. The record is written to `deployments/<network>.spender.json`.
+| Variable | Meaning |
+| --- | --- |
+| `LKRC_SPENDER_TOKEN` | Token to spend. Defaults to the proxy in `deployments/<network>.json`. |
+| `LKRC_SPENDER_ADMIN`, `LKRC_SPENDER_PAUSER`, `LKRC_SPENDER_UPGRADER` | Role holders. Each defaults to the deployer. |
+| `LKRC_SPENDER_EXECUTOR` | Optional. Gets `EXECUTOR_ROLE` in the same run if the deployer is the admin; otherwise the script prints the `grantRole` call for the admin to make. |
+
+The script prints the spender proxy address (the one holders approve) and writes `deployments/<network>.spender.json`. Like the token script, it refuses to overwrite an existing record unless `LKRC_FORCE_DEPLOY=true`. Verify it with `npx hardhat verify --network baseSepolia <SPENDER_PROXY>`.
+
+To upgrade it, run the upgrade script with `LKRC_UPGRADE_TARGET=spender` (see [Upgrading](#upgrading)).
 
 ## Requirements
 
@@ -243,7 +398,14 @@ Commit both files. **The proxy address is the token address.**
 
 The script refuses to run again while `deployments/baseSepolia.json` exists. Set `LKRC_FORCE_DEPLOY=true` to deploy a second, separate token.
 
-> The token and spender already recorded in `deployments/baseSepolia*.json` were built from the earlier versioned contracts (`LKRCV2` to `LKRCV4`, `LKRCSpenderV2`), which have been merged into the single `LKRC` and `LKRCSpender`. The merged contracts use a different storage layout, so those proxies cannot be upgraded to them. Deploy fresh ones (with `LKRC_FORCE_DEPLOY=true`) to test what will go to mainnet.
+> The token and spender already recorded in `deployments/` are at these addresses on Base Sepolia:
+>
+> | | Proxy | Built from |
+> | --- | --- | --- |
+> | Token | [`0x9252216a57496338ef2C4580e0C517F53F82bef0`](https://sepolia.basescan.org/address/0x9252216a57496338ef2C4580e0C517F53F82bef0) | `LKRCV3` |
+> | Spender | [`0xF9BDB50E80A00C47D3F4c1E4802EfA099501a5Fe`](https://sepolia.basescan.org/address/0xF9BDB50E80A00C47D3F4c1E4802EfA099501a5Fe) | `LKRCSpenderV2` |
+>
+> They were built from the earlier versioned contracts (`LKRCV2` to `LKRCV4`, `LKRCSpenderV2`), which have been merged into the single `LKRC` and `LKRCSpender`. The merged contracts use a different storage layout, so those proxies cannot be upgraded to them. Deploy fresh ones (with `LKRC_FORCE_DEPLOY=true`) to test what will go to mainnet.
 
 ### 5. Verify on BaseScan
 
@@ -261,9 +423,18 @@ On the proxy's BaseScan page:
 2. Under "Write as Proxy", connect the master minter and `configureMinter` a minter, connect the whitelister and whitelist two test addresses, then connect the minter, `mint` to one of them, and `transfer` to the other.
 3. Try `pause`, a transfer (it should revert with `EnforcedPause`), and `unpause`.
 
+Then deploy the spender (`npm run deploy-spender:base-sepolia`, see [Deploying the spender](#deploying-the-spender)) and, on its BaseScan page:
+
+1. From a whitelisted holder, `approve` the spender proxy on the token.
+2. From the holder, `createDelegation` with a whitelisted `payee` and small limits.
+3. From the executor, check `spendable(id)`, then `spend` to the payee, and try a second `spend` with the same non-zero `paymentRef` (it should revert with `PaymentRefAlreadyUsed`).
+4. From the holder, `revokeDelegation(id)` and confirm `spendable(id)` is 0.
+
 ## Upgrading
 
-1. Change `contracts/LKRC.sol`, or add a new contract that inherits from it. Follow the storage rules below. A new version adds a `reinitializer(2)` function (then 3, and so on) for any state it has to set up, passed as `LKRC_UPGRADE_CALL_FN`.
+The same script upgrades either proxy. It upgrades the token by default; set `LKRC_UPGRADE_TARGET=spender` to upgrade the spender instead, which then defaults to the `LKRCSpender` contract and the proxy in `deployments/<network>.spender.json`. `LKRC_PROXY_ADDRESS` overrides the proxy in either case.
+
+1. Change `contracts/LKRC.sol` (or `contracts/LKRCSpender.sol`), or add a new contract that inherits from it. Follow the storage rules below. A new version adds a `reinitializer(2)` function (then 3, and so on) for any state it has to set up, passed as `LKRC_UPGRADE_CALL_FN`.
 2. Add tests for the new behaviour and run `npm test`.
 3. Run the upgrade:
 
@@ -271,6 +442,8 @@ On the proxy's BaseScan page:
    npm run upgrade:base-sepolia
    # or, to upgrade to a differently named contract:
    LKRC_UPGRADE_CONTRACT=LKRCNext npm run upgrade:base-sepolia
+   # or, to upgrade the spender:
+   LKRC_UPGRADE_TARGET=spender npm run upgrade:base-sepolia
    ```
 
 4. Verify the new implementation with the command the script prints.
@@ -285,7 +458,7 @@ To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_
 
 ### Storage rules
 
-- Never remove, reorder or change the type of a field in `LKRCStorage`. Only append.
+- Never remove, reorder or change the type of a field in `LKRCStorage` (or `LKRCSpenderStorage` and the `Delegation` struct for the spender). Only append.
 - Put the state of a new feature in its own `@custom:storage-location erc7201:...` struct.
 - Initialize new state in a `reinitializer(n)` function, not in a constructor or field initializer.
 - Do not remove a parent contract that has storage.
@@ -297,23 +470,29 @@ To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_
 A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. Before using it:
 
 - Get the contracts audited.
-- Give every role its own account. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on a multisig behind a timelock.
+- Give every role its own account, on the spender as well as the token. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on a multisig behind a timelock.
 - Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters with allowances that match the reserves you hold.
 - Run static analysis, for example `slither . --filter-paths node_modules`.
 
 ## Project layout
 
 ```
-contracts/LKRC.sol        Token implementation
-contracts/LKRCSpender.sol Delegated spending of LKRC
-contracts/mocks/          Upgrade targets used only by the tests
-scripts/deploy.ts         Deploys the implementation and proxy
-scripts/deploy-spender.ts Deploys the spender behind its own proxy
-scripts/upgrade.ts        Validates and performs an upgrade
-test/LKRC.test.ts         Test suite
-hardhat.config.ts         Compiler, network and verification settings
-.env.example              Sample environment file
-docs/                     Background documentation
+contracts/LKRC.sol                  Token implementation
+contracts/LKRCSpender.sol           Delegated and signed spending of LKRC
+contracts/mocks/                    Test-only contracts: upgrade targets (LKRCV2Mock, LKRCBadStorageMock)
+                                    and an ERC-1271 smart account (ERC1271WalletMock)
+scripts/deploy.ts                   Deploys the token implementation and proxy
+scripts/deploy-spender.ts           Deploys the spender behind its own proxy
+scripts/upgrade.ts                  Validates and performs an upgrade of either proxy
+scripts/deployments.ts              Reads and writes the records in deployments/
+deployments/                        Deployed addresses per network (<network>.json, <network>.spender.json)
+.openzeppelin/                      Storage layouts of deployed implementations, used by the upgrade check
+test/                               Test suite, with shared fixtures in test/helpers/
+hardhat.config.ts                   Compiler, network and verification settings
+.github/workflows/ci.yml            CI: build, lint and test on every push to main and every pull request
+.env.example                        Sample environment file
+docs/                               Background documentation
+LKRC-Lightpaper.md                  Project lightpaper
 ```
 
 ## Documentation
