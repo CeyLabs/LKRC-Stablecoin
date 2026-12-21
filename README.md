@@ -127,7 +127,8 @@ The spender never holds tokens. Every payment is a single `transferFrom(holder, 
 | Holder signs | Once, when the delegation is created | Every payment |
 | Who submits | The executor named in the delegation (or any `EXECUTOR_ROLE` holder) | Anyone (a relayer), or only the submitter the holder named |
 | Limits | Per spend, per period, expiry, fixed payee | Exactly the amount and recipient signed |
-| Replay protection | Optional `paymentRef`, once per holder | Signature nonce, plus an optional `paymentRef` once per holder (shared with `spend`) |
+| Replay protection | Optional `paymentRef`, once per holder | A nonce the holder picks, used once, plus an optional `paymentRef` once per holder (shared with `spend`) |
+| Taking it back | `revokeDelegation` | `cancelSpend(nonce)` before it is paid |
 
 ### Flow with a delegation
 
@@ -185,21 +186,27 @@ The holder can do every step by signing EIP-712 messages instead of sending tran
 3. The executor calls `spend` as before.
 4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`.
 
-For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, submitter, deadline, signature)`. It moves that one payment and nothing else. `submitter` is optional and part of what the holder signs: with the zero address anyone may submit the signature, and with any other address only that account may (`NotSubmitter(submitter, caller)` otherwise). Name a submitter when a contract takes the payment as one step of its own call, so nobody can submit the signature on its own first and make that call revert. A non-zero `paymentRef` can be paid only once per holder (`PaymentRefAlreadyUsed(owner, paymentRef)` otherwise, and `isPaymentRefUsed(owner, paymentRef)` reads it). The record is shared with `spend`, so a reference paid on a delegation cannot be paid again by signature, or the other way round. The submitter must not be on the token's blacklist (`CallerBlacklisted(caller)`). The holder must still have approved the spender on the token.
+For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(request, signature)`, where `request` holds the signed fields: `owner`, `to`, `amount`, `paymentRef`, `submitter`, `nonce` and `deadline`. It moves that one payment and nothing else. `submitter` is optional and part of what the holder signs: with the zero address anyone may submit the signature, and with any other address only that account may (`NotSubmitter(submitter, caller)` otherwise). Name a submitter when a contract takes the payment as one step of its own call, so nobody can submit the signature on its own first and make that call revert. A non-zero `paymentRef` can be paid only once per holder (`PaymentRefAlreadyUsed(owner, paymentRef)` otherwise, and `isPaymentRefUsed(owner, paymentRef)` reads it). The record is shared with `spend`, so a reference paid on a delegation cannot be paid again by signature, or the other way round. The submitter must not be on the token's blacklist (`CallerBlacklisted(caller)`). The holder must still have approved the spender on the token.
 
 The signed types, under the domain name `LKRCSpender`, version `1`, the chain id and the spender proxy address (`DOMAIN_SEPARATOR()` returns it):
 
 ```text
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
-Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,bytes32 nonce,uint256 deadline)
+CancelSpend(address owner,bytes32 nonce)
 ```
 
-`CREATE_DELEGATION_TYPEHASH`, `REVOKE_DELEGATION_TYPEHASH` and `SPEND_TYPEHASH` are public constants with the hashes of these strings.
+`CREATE_DELEGATION_TYPEHASH`, `REVOKE_DELEGATION_TYPEHASH`, `SPEND_TYPEHASH` and `CANCEL_SPEND_TYPEHASH` are public constants with the hashes of these strings.
 
-**Nonces.** `nonce` is the holder's `nonces(owner)` on the spender. It is a counter shared by all three message types and separate from the token's permit nonce. Each accepted signature uses one up, so a signature works once, and signatures must be submitted in the order they were signed: if a relayer holds two signed messages, the second fails until the first has gone through.
+**Nonces.** The two kinds of message use two kinds of nonce, and every signature works once.
 
-**Rejections.** A signature submitted after its `deadline` reverts with `SignatureExpired(deadline)`. One that does not match (a field changed, the wrong nonce, another chain or contract, or the wrong signer) reverts with `InvalidSignature(owner)`. Smart accounts sign through ERC-1271.
+- `CreateDelegation` and `RevokeDelegation` carry the holder's `nonces(owner)` on the spender: a counter, separate from the token's permit nonce. Each accepted message uses one up, so these must be submitted in the order they were signed. `invalidateNonce()` uses up the caller's current value without doing anything else, which voids a delegation message they signed and that was not submitted yet.
+- `Spend` carries any 32 bytes the holder picks, as the token's EIP-3009 authorizations do. Use random bytes. Each nonce works once per holder (`SpendNonceAlreadyUsed(owner, nonce)` otherwise, and `isSpendNonceUsed(owner, nonce)` reads it), so a holder can have several signed payments outstanding and they can be paid in any order. A payment that fails leaves its nonce unused.
+
+**Withdrawing a signed payment.** Before it is paid, the holder calls `cancelSpend(nonce)`, or signs a `CancelSpend` message that anyone submits with `cancelSpendBySig(owner, nonce, signature)`. Both mark the nonce as used, emit `SpendCanceled(owner, nonce)` and work while the spender is paused. Other signed payments are not affected.
+
+**Rejections.** A signature submitted after its `deadline` reverts with `SignatureExpired(deadline)`. One that does not match (a field changed, the wrong nonce, another chain or contract, or the wrong signer) reverts with `InvalidSignature(owner)`. A signed payment whose nonce was already paid or cancelled reverts with `SpendNonceAlreadyUsed(owner, nonce)`. Smart accounts sign through ERC-1271.
 
 Signing with ethers v6:
 
@@ -240,6 +247,36 @@ const signature = await holder.signTypedData(domain, types, { ...request, nonce,
 await spender.connect(relayer).createDelegationBySig(request, deadline, signature);
 ```
 
+A single payment is signed the same way, with a random nonce in place of the counter:
+
+```ts
+const spendTypes = {
+  Spend: [
+    { name: "owner", type: "address" },
+    { name: "to", type: "address" },
+    { name: "amount", type: "uint256" },
+    { name: "paymentRef", type: "bytes32" },
+    { name: "submitter", type: "address" },
+    { name: "nonce", type: "bytes32" },
+    { name: "deadline", type: "uint256" },
+  ],
+};
+const payment = {
+  owner: holder.address,
+  to: merchant,
+  amount: ethers.parseUnits("1500", 18),
+  paymentRef: ethers.id("order-1042"),
+  submitter: ethers.ZeroAddress, // anyone may submit
+  nonce: ethers.hexlify(ethers.randomBytes(32)),
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 3600),
+};
+const paymentSignature = await holder.signTypedData(domain, spendTypes, payment);
+
+await spender.connect(relayer).spendBySig(payment, paymentSignature);
+// Or, before it is paid, the holder takes it back:
+await spender.connect(holder).cancelSpend(payment.nonce);
+```
+
 A delegation by signature gives exactly what the holder signed and no more, but note what the combination allows: with `executor` and `payee` both left as `address(0)`, any `EXECUTOR_ROLE` holder can send the holder's tokens to any whitelisted wallet within the limits. Guard those keys accordingly.
 
 ### Pausing
@@ -270,7 +307,10 @@ Functions:
 | `revokeDelegation(id)` | Holder | Revokes for good |
 | `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
 | `spend(id, owner, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
-| `spendBySig(owner, to, amount, paymentRef, submitter, deadline, signature)` | Anyone, or only `submitter` when the holder named one | Pays one payment the holder signed |
+| `spendBySig(request, signature)` | Anyone, or only `submitter` when the holder named one | Pays one payment the holder signed |
+| `cancelSpend(nonce)` | Holder | Withdraws a payment the caller signed, before it is paid |
+| `cancelSpendBySig(owner, nonce, signature)` | Anyone | Same, from the holder's signature |
+| `invalidateNonce()` | Holder | Voids a delegation message the caller signed and that was not submitted yet |
 | `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
 | `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
 
@@ -284,7 +324,8 @@ Views:
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
 | `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
 | `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
-| `nonces(owner)` | The holder's next signature nonce |
+| `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
+| `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
 | `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
 | `paused()`, `hasRole(role, account)` | Pause state and roles |
 
@@ -296,6 +337,9 @@ Events:
 | `DelegationRevoked(id, owner)` | A delegation was revoked |
 | `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens. `id`, `owner` and `to` are indexed. |
 | `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens. `owner` and `to` are indexed. |
+| `SpendNonceUsed(owner, nonce)` | `spendBySig` paid the payment signed under `nonce`. Both are indexed. |
+| `SpendCanceled(owner, nonce)` | The holder withdrew the payment signed under `nonce`. Both are indexed. |
+| `NonceInvalidated(owner, nonce)` | `invalidateNonce` used up the holder's counter value `nonce`. `owner` is indexed. |
 
 Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
 

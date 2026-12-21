@@ -115,8 +115,11 @@ LKRC                               LKRCSpender
 
 ### Signatures
 
-- [ ] Every signed message includes the owner, the owner's current nonce and a deadline, under a domain bound to the chain id and the proxy address.
-- [ ] The three type hashes are distinct, so a signature for one action cannot be used for another.
+- [ ] Every signed message includes the owner and a nonce, under a domain bound to the chain id and the proxy address. All but `CancelSpend` include a deadline.
+- [ ] Delegation messages use the owner's sequential nonce, and `invalidateNonce` uses up only the caller's.
+- [ ] A signed payment's nonce works once per owner, payments can be paid in any order, and a failed payment leaves its nonce unused.
+- [ ] `cancelSpend` and `cancelSpendBySig` mark only the owner's own nonce, and a cancelled payment cannot be paid.
+- [ ] The four type hashes are distinct, so a signature for one action cannot be used for another.
 - [ ] A signature cannot be replayed, on this chain or another, or against the implementation address.
 - [ ] `spendBySig` moves exactly the signed amount to the signed recipient, and a non-zero payment reference works once per holder.
 - [ ] A `Spend` signature that names a submitter can be submitted only by that account, and one that names the zero address by anyone.
@@ -126,8 +129,8 @@ LKRC                               LKRCSpender
 These are properties of the current design, not defects in the code.
 
 - Fixed spending windows allow up to twice the period limit across a window boundary.
-- All spender signatures share one sequential nonce per holder, so only one can be outstanding at a time.
-- Payment references are scoped per delegation and, for signed payments, per holder. The two sets are separate.
+- Delegation signatures share one sequential nonce per holder, so they must be submitted in the order they were signed. Signed payments do not have this limit.
+- Payment references are scoped per holder, so two holders can pay the same reference.
 - Blacklisting an account does not suspend a role it holds.
 - Blacklisting and revoking are ordinary transactions and can be front-run.
 - Neither contract can return tokens sent to it by mistake.

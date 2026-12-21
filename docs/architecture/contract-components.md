@@ -106,7 +106,7 @@ The EIP-712 domain is `name = "LKRC Token"`, `version = "1"`, the chain id and t
 
 A holder approves the spender proxy on the token, then creates a delegation naming who may trigger spends, where funds may go and how much may move per call and per period. The executor calls `spend(id, owner, to, amount, paymentRef)` and the spender moves tokens straight from the holder to the recipient with `transferFrom`. The spender never holds tokens.
 
-The holder can also create or revoke a delegation, or authorise one payment, by signing an EIP-712 message that anyone may submit. The spender's domain is `name = "LKRCSpender"`, `version = "1"`, the chain id and the spender proxy address. All three message types use one sequential nonce per holder.
+The holder can also create or revoke a delegation, or authorise one payment, by signing an EIP-712 message that anyone may submit. The spender's domain is `name = "LKRCSpender"`, `version = "1"`, the chain id and the spender proxy address. Delegation messages use one sequential nonce per holder, which `invalidateNonce` can use up. A signed payment uses a random 32 byte nonce the holder picks, as EIP-3009 does, so payments can be outstanding together and be paid in any order, and each can be withdrawn with `cancelSpend` or `cancelSpendBySig`.
 
 The token's rules still apply to every spend: its pause, its blacklist (holder, recipient and the spender contract) and its whitelist (holder and recipient).
 
@@ -151,6 +151,9 @@ Spender events:
 | `DelegationRevoked(id, owner)` | A delegation is revoked |
 | `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moves tokens |
 | `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moves tokens |
+| `SpendNonceUsed(owner, nonce)` | `spendBySig` pays the payment signed under `nonce` |
+| `SpendCanceled(owner, nonce)` | The holder withdraws a signed payment |
+| `NonceInvalidated(owner, nonce)` | `invalidateNonce` uses up a holder's counter value |
 
 Both contracts also emit OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`.
 
