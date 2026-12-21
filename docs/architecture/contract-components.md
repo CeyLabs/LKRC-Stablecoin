@@ -1,176 +1,162 @@
 # Contract Components
 
-LKRC Stablecoin leverages OpenZeppelin libraries to combine ERC20 functionality with operational controls.
+LKRC is made of two contracts, each deployed behind its own ERC1967 proxy and upgraded through UUPS:
 
-## Inheritance Overview
+- **`LKRC`** is the token: an ERC20 with capped, role based minting, a pause, a blacklist, a transfer whitelist, and approvals and payments by signature.
+- **`LKRCSpender`** lets a holder delegate rate limited spending of their LKRC to an executor, or sign a single payment for anyone to submit.
+
+The proxy address is the address users and integrations use. The implementation behind it can be replaced by `UPGRADER_ROLE`, and all state stays in the proxy.
+
+## Inheritance
 
 ```mermaid
 graph TD
-    LKRC[LKRC Stablecoin]
-    ERC20[ERC20]
-    Ownable[Ownable]
-    Pausable[Pausable]
-    ReentrancyGuard[ReentrancyGuard]
+    LKRC[LKRC]
+    LKRC --> Initializable
+    LKRC --> ERC20Upgradeable
+    LKRC --> ERC20PermitUpgradeable
+    LKRC --> PausableUpgradeable
+    LKRC --> AccessControlUpgradeable
+    LKRC --> UUPSUpgradeable
 
-    LKRC --> ERC20
-    LKRC --> Ownable
-    LKRC --> Pausable
-    LKRC --> ReentrancyGuard
+    Spender[LKRCSpender]
+    Spender --> I2[Initializable]
+    Spender --> A2[AccessControlUpgradeable]
+    Spender --> P2[PausableUpgradeable]
+    Spender --> EIP712Upgradeable
+    Spender --> NoncesUpgradeable
+    Spender --> U2[UUPSUpgradeable]
 ```
 
-- **ERC20** provides standard token interfaces and events.
-- **Ownable** restricts administrative operations to the owner.
-- **Pausable** introduces an emergency stop for transfers and approvals.
-- **ReentrancyGuard** protects state-changing functions from reentrancy attacks.
+| Base contract | What it provides |
+| --- | --- |
+| `ERC20Upgradeable` | Balances, allowances, `Transfer` and `Approval` events |
+| `ERC20PermitUpgradeable` | EIP-2612 `permit`, the EIP-712 domain and permit nonces |
+| `PausableUpgradeable` | `paused()` and the `whenNotPaused` check |
+| `AccessControlUpgradeable` | Roles, `grantRole`, `revokeRole`, `renounceRole` |
+| `UUPSUpgradeable` | `upgradeToAndCall`, authorised by `_authorizeUpgrade` |
+| `EIP712Upgradeable`, `NoncesUpgradeable` | The spender's signing domain and per-holder nonce |
 
-## Context Diagram
+Neither contract uses `Ownable` or `ReentrancyGuard`. The token makes no external calls during a transfer. The spender updates its state before it calls the token.
+
+## How the parts fit together
 
 ```mermaid
 graph LR
-    ReserveSystems[Off-chain Reserve Systems]
-    ComplianceTeams[Compliance & Legal]
-    AdminWallet[Owner / Admin Wallet]
-    TokenHolders[Token Holders]
-    Exchanges[Exchanges & DeFi]
-    LKRCContract[LKRC Smart Contract]
+    Holder[Token holder]
+    Executor[Executor / payments backend]
+    Relayer[Relayer]
+    Minter[Minter]
+    Compliance[Blacklister and whitelister]
+    Admin[Admin and upgrader multisig]
+    Token[LKRC proxy]
+    Spender[LKRCSpender proxy]
 
-    ReserveSystems -->|Audit & Collateral Reports| ComplianceTeams
-    ComplianceTeams -->|Blacklist Decisions| AdminWallet
-    AdminWallet -->|Mint/Burn, Pause| LKRCContract
-    TokenHolders -->|Transfer, Approve| LKRCContract
-    Exchanges -->|Integrate ERC20| LKRCContract
-    LKRCContract -->|Events & Balances| TokenHolders
-    LKRCContract -->|Compliance Events| ComplianceTeams
+    Minter -->|mint, burn| Token
+    Compliance -->|blacklist, whitelist, destroyBlackFunds| Token
+    Admin -->|roles, upgrades, whitelist switch| Token
+    Admin -->|roles, upgrades| Spender
+    Holder -->|transfer, approve| Token
+    Holder -->|createDelegation, revokeDelegation| Spender
+    Relayer -->|permit, EIP-3009, signed delegations and payments| Token
+    Relayer --> Spender
+    Executor -->|spend| Spender
+    Spender -->|transferFrom| Token
 ```
 
-## Core Interface
+## Storage
 
-```solidity
-constructor(uint256 _initialSupply, address initialOwner)
-```
-- `_initialSupply`: Initial token supply (in whole tokens, converted to wei internally).
-- `initialOwner`: Address that will own the contract and receive the initial supply.
+Every state variable, including the ones inherited from OpenZeppelin, lives in an ERC-7201 namespace, so a new implementation can add variables without colliding with existing ones.
 
-### Token Operations
+| Namespace | Contents |
+| --- | --- |
+| `lkrc.storage.LKRC` | Blacklist, whitelist, the whitelist switch, minter allowances, used EIP-3009 nonces |
+| `lkrc.storage.LKRCSpender` | Token address, next delegation id, delegations, used payment references |
+| `openzeppelin.storage.*` | ERC20 balances and allowances, roles, pause state, EIP-712 name and version, nonces, initializer state |
 
-```solidity
-function transfer(address to, uint256 amount) public returns (bool)
-function transferFrom(address from, address to, uint256 amount) public returns (bool)
-function approve(address spender, uint256 amount) public returns (bool)
-```
+New variables are appended to the end of a storage struct and never reordered. `scripts/upgrade.ts` checks the layout of a new implementation against the deployed one before upgrading.
 
-### Administrative Functions
+## Token: the transfer rule
 
-```solidity
-function mint(address to, uint256 amount) public onlyOwner
-function burn(uint256 amount) public onlyOwner
-function pause() public onlyOwner
-function unpause() public onlyOwner
-```
+Every movement of tokens passes through one internal function, `_update`. It applies these checks:
 
-### Blacklist Management
+| Movement | Pause | Blacklist | Whitelist (while on) |
+| --- | --- | --- | --- |
+| Transfer (`transfer`, `transferFrom`, EIP-3009) | Blocked while paused | Sender, recipient and caller must not be listed | Sender and recipient must be listed |
+| Mint | Blocked while paused | Recipient must not be listed | Recipient must be listed (checked in `mint`) |
+| Burn, `destroyBlackFunds` | Blocked while paused | Not checked | Not checked |
+| Initial supply in `initialize` | Not paused yet | Recipient must not be listed | Not checked |
 
-```solidity
-function addToBlacklist(address account) public onlyOwner
-function removeFromBlacklist(address account) public onlyOwner
-function addToBlacklistBatch(address[] calldata accounts) public onlyOwner
-function removeFromBlacklistBatch(address[] calldata accounts) public onlyOwner
-function isBlacklisted(address account) public view returns (bool)
-function destroyBlackFunds(address blackListedUser) public onlyOwner
-```
+The caller is the spender in `transferFrom` and the submitter of an EIP-3009 authorization. `approve` and `permit` are refused when the owner or the spender is blacklisted, and stay available while paused.
+
+## Token: minting
+
+Minting follows the model USDC uses. `MASTER_MINTER_ROLE` calls `configureMinter(minter, allowance)` to make an address a minter and set how much it may mint. Each `mint` reduces the caller's allowance. `burn` destroys the caller's own balance and does not restore allowance. Losing `MINTER_ROLE` by any route clears the allowance.
+
+## Token: signatures
+
+| Standard | Functions | Nonce | Signature types |
+| --- | --- | --- | --- |
+| EIP-2612 | `permit` | Sequential, `nonces(owner)` | ECDSA |
+| EIP-3009 | `transferWithAuthorization`, `receiveWithAuthorization`, `cancelAuthorization` | Random 32 bytes chosen by the holder | ECDSA, or ERC-1271 with a 65 byte signature |
+
+The EIP-712 domain is `name = "LKRC Token"`, `version = "1"`, the chain id and the proxy address.
+
+## Spender: delegations and signed payments
+
+A holder approves the spender proxy on the token, then creates a delegation naming who may trigger spends, where funds may go and how much may move per call and per period. The executor calls `spend(id, owner, to, amount, paymentRef)` and the spender moves tokens straight from the holder to the recipient with `transferFrom`. The spender never holds tokens.
+
+The holder can also create or revoke a delegation, or authorise one payment, by signing an EIP-712 message that anyone may submit. The spender's domain is `name = "LKRCSpender"`, `version = "1"`, the chain id and the spender proxy address. All three message types use one sequential nonce per holder.
+
+The token's rules still apply to every spend: its pause, its blacklist (holder, recipient and the spender contract) and its whitelist (holder and recipient).
+
+## Roles
+
+| Contract | Role | Purpose |
+| --- | --- | --- |
+| Both | `DEFAULT_ADMIN_ROLE` | Grants and revokes roles. On the token it also switches the whitelist on and off. |
+| Both | `PAUSER_ROLE` | Pauses and unpauses |
+| Both | `UPGRADER_ROLE` | Replaces the implementation |
+| Token | `MASTER_MINTER_ROLE` | Manages minters and their allowances. Admin of `MINTER_ROLE`. |
+| Token | `MINTER_ROLE` | Mints up to its allowance, burns its own balance |
+| Token | `BLACKLISTER_ROLE` | Manages the blacklist, destroys blacklisted funds |
+| Token | `WHITELISTER_ROLE` | Manages the transfer whitelist |
+| Spender | `EXECUTOR_ROLE` | Spends on delegations that leave `executor` unset |
+
+See [Governance Roles](../governance/roles.md) for who should hold each one.
 
 ## Events
 
-The contract emits events for transparency and monitoring purposes. All events are indexed for efficient filtering.
+Token events:
 
-### Core Events
+| Event | Emitted when |
+| --- | --- |
+| `Transfer(from, to, value)` | Tokens move. A mint has `from == address(0)`, a burn has `to == address(0)`. |
+| `Approval(owner, spender, value)` | An allowance is set by `approve` or `permit` |
+| `MinterConfigured(minter, minterAllowedAmount)` | The master minter adds a minter or sets its allowance |
+| `MinterRemoved(oldMinter)` | A minter loses `MINTER_ROLE` |
+| `AddedToBlacklist(account)`, `RemovedFromBlacklist(account)` | The blacklist changes |
+| `DestroyedBlackFunds(blackListedUser, balance)` | A blacklisted balance is burned |
+| `AddedToWhitelist(account)`, `RemovedFromWhitelist(account)` | The whitelist changes |
+| `WhitelistEnabledUpdated(enabled)` | The admin switches the whitelist on or off |
+| `AuthorizationUsed(authorizer, nonce)` | An EIP-3009 authorization is used |
+| `AuthorizationCanceled(authorizer, nonce)` | An EIP-3009 authorization is cancelled |
 
-**Transfer**
-```solidity
-event Transfer(address indexed from, address indexed to, uint256 value)
-```
-Emitted when tokens are transferred, including minting (from = 0x0) and burning (to = 0x0).
-- Used by: `transfer()`, `transferFrom()`, `mint()`, `burn()`, `destroyBlackFunds()`
+Spender events:
 
-**Approval**
-```solidity
-event Approval(address indexed owner, address indexed spender, uint256 value)
-```
-Emitted when allowance is set via `approve()`.
-- Used by: `approve()`, `transferFrom()` (implicit)
+| Event | Emitted when |
+| --- | --- |
+| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation is created |
+| `DelegationRevoked(id, owner)` | A delegation is revoked |
+| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moves tokens |
+| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moves tokens |
 
-### Blacklist Events
+Both contracts also emit OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`.
 
-**AddedToBlacklist**
-```solidity
-event AddedToBlacklist(address indexed account)
-```
-Emitted when an address is added to the blacklist.
-- Used by: `addToBlacklist()`, `addToBlacklistBatch()`
+## Design notes
 
-**RemovedFromBlacklist**
-```solidity
-event RemovedFromBlacklist(address indexed account)
-```
-Emitted when an address is removed from the blacklist.
-- Used by: `removeFromBlacklist()`, `removeFromBlacklistBatch()`
-
-**DestroyedBlackFunds**
-```solidity
-event DestroyedBlackFunds(address indexed blackListedUser, uint256 balance)
-```
-Emitted when funds from a blacklisted address are destroyed.
-- Used by: `destroyBlackFunds()`
-
-### Operational Events
-
-**Paused**
-```solidity
-event Paused(address account)
-```
-Emitted when the contract is paused.
-- Used by: `pause()`
-
-**Unpaused**
-```solidity
-event Unpaused(address account)
-```
-Emitted when the contract is unpaused.
-- Used by: `unpause()`
-
-**OwnershipTransferred**
-```solidity
-event OwnershipTransferred(address indexed previousOwner, address indexed newOwner)
-```
-Emitted when ownership is transferred.
-- Used by: `transferOwnership()`, `renounceOwnership()`, constructor
-
-### Event Monitoring
-
-Events enable:
-- Real-time compliance monitoring
-- Audit trail for regulatory requirements
-- Integration with off-chain systems
-- Alert systems for operational teams
-- Block explorer transparency
-
-**Example Usage:**
-```javascript
-// Monitor all transfers
-lkrc.on("Transfer", (from, to, amount) => {
-  console.log(`${from} -> ${to}: ${amount}`);
-});
-
-// Monitor blacklist changes
-lkrc.on("AddedToBlacklist", (account) => {
-  console.log(`Blacklisted: ${account}`);
-});
-```
-
-## Design Considerations
-
-- Batch blacklist operations provide gas-efficient compliance enforcement.
-- Access control is centralized via the owner address; consider multi-signature wallets for production deployment.
-- Reentrancy protection adds a minor gas overhead in exchange for hardened state transitions.
-- All state changes emit events for transparency and monitoring.
-- Indexed event parameters enable efficient filtering and querying.
+- **One choke point.** All transfer rules live in `_update`, so no token movement can skip them.
+- **Errors are custom errors,** not revert strings. See the [Error Reference](../reference/errors.md).
+- **The whitelist starts on and empty.** Nothing can be transferred or minted until accounts are whitelisted, or until the admin switches the whitelist off.
+- **Upgrades are powerful.** A new implementation can change any rule, so `UPGRADER_ROLE` and `DEFAULT_ADMIN_ROLE` belong in a multisig, with upgrades behind a timelock.
+- **Delegations are immutable.** To change a delegation's rules, the holder revokes it and creates a new one.

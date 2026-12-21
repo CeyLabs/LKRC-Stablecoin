@@ -347,6 +347,7 @@ The tests in [`test/`](test) are split by area:
 - `LKRC.invariant.test.ts`: seeded random operations checked against a model of the token.
 - `LKRCSpender.test.ts`: delegations, spend limits and windows, executors, payment references, pause, and how the token's pause and blacklist apply.
 - `LKRCSpender.signatures.test.ts`: delegations, revocations and single payments by signature, together with the token's permit.
+- `LKRCSpender.invariant.test.ts`: seeded random operations checked against a model of the spender.
 
 Run `npm test -- --coverage` for a coverage report.
 
@@ -403,14 +404,14 @@ Commit both files. **The proxy address is the token address.**
 
 The script refuses to run again while `deployments/baseSepolia.json` exists. Set `LKRC_FORCE_DEPLOY=true` to deploy a second, separate token.
 
-> The token and spender already recorded in `deployments/` are at these addresses on Base Sepolia:
+> **Earlier testnet deployments.** A token and a spender were deployed to Base Sepolia from the earlier versioned contracts (`LKRCV2` to `LKRCV4`, `LKRCSpenderV2`), which have since been merged into the single `LKRC` and `LKRCSpender`:
 >
 > | | Proxy | Built from |
 > | --- | --- | --- |
 > | Token | [`0x9252216a57496338ef2C4580e0C517F53F82bef0`](https://sepolia.basescan.org/address/0x9252216a57496338ef2C4580e0C517F53F82bef0) | `LKRCV3` |
 > | Spender | [`0xF9BDB50E80A00C47D3F4c1E4802EfA099501a5Fe`](https://sepolia.basescan.org/address/0xF9BDB50E80A00C47D3F4c1E4802EfA099501a5Fe) | `LKRCSpenderV2` |
 >
-> They were built from the earlier versioned contracts (`LKRCV2` to `LKRCV4`, `LKRCSpenderV2`), which have been merged into the single `LKRC` and `LKRCSpender`. The merged contracts use a different storage layout, so those proxies cannot be upgraded to them. Deploy fresh ones (with `LKRC_FORCE_DEPLOY=true`) to test what will go to mainnet.
+> The merged contracts use a different storage layout, so those proxies cannot be upgraded to them. Their records are kept in [`deployments/legacy/`](deployments/legacy) for reference only, and the scripts do not read them. Deploy fresh proxies to test what will go to mainnet.
 
 ### 5. Verify on BaseScan
 
@@ -623,6 +624,7 @@ scripts/deploy-spender.ts           Deploys the spender behind its own proxy
 scripts/upgrade.ts                  Validates and performs an upgrade of either proxy
 scripts/deployments.ts              Reads and writes the records in deployments/
 deployments/                        Deployed addresses per network (<network>.json, <network>.spender.json)
+deployments/legacy/                 Records of earlier testnet deployments that cannot be upgraded to the current contracts
 .openzeppelin/                      Storage layouts of deployed implementations, used by the upgrade check
 test/                               Test suite, with shared fixtures in test/helpers/
 hardhat.config.ts                   Compiler, network and verification settings
@@ -639,8 +641,10 @@ LKRC-Lightpaper.md                  Project lightpaper
 - [Architecture: Contract Components](docs/architecture/contract-components.md)
 - [Operations: Token Lifecycle](docs/operations/token-lifecycle.md)
 - [Compliance: Security Controls](docs/compliance/security-controls.md)
-
-Parts of `docs/` were written for the earlier single-owner, non-upgradeable contract. Where they disagree with this README or the contract source, this README and the source are correct.
+- [Reference: API](docs/reference/api.md) and [Errors](docs/reference/errors.md)
+- [Integration: Exchanges and dApps](docs/integration/exchanges.md)
+- [Governance: Roles](docs/governance/roles.md) and [Processes](docs/governance/processes.md)
+- [Security: Audit Checklist](docs/security/audit-checklist.md)
 
 ### Persona-Specific Use Cases
 

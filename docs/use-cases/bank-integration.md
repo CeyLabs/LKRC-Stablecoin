@@ -5,9 +5,9 @@ Commercial banks integrate with LKRC to provide fiat on/off ramps and settlement
 ## Onboarding Workflow
 
 1. **Due diligence** – Bank compliance reviews LKRC governance charter and blacklisting policy to ensure alignment with regulatory expectations.
-2. **Connectivity setup** – Treasury tech teams configure custodial wallets and register whitelisted addresses with the issuer to allow [`mint`](../../README.md#core-functions) destinations.
-3. **Settlement agreement** – Governance council and bank sign service-level agreements that reference responsibilities for invoking [`burn`](../../README.md#core-functions) during redemptions and procedures for [`destroyBlackFunds`](../../README.md#core-functions) if regulators demand forfeiture.
-4. **Contingency runbook** – Joint risk committee rehearses pause scenarios where the issuer might activate [`pause`](../../README.md#core-functions) and how the bank will notify clients.
+2. **Connectivity setup** – Treasury tech teams configure custodial wallets and register whitelisted addresses with the issuer to allow [`mint`](../reference/api.md) destinations.
+3. **Settlement agreement** – Governance council and bank sign service-level agreements that reference responsibilities for invoking [`burn`](../reference/api.md) during redemptions and procedures for [`destroyBlackFunds`](../reference/api.md) if regulators demand forfeiture.
+4. **Contingency runbook** – Joint risk committee rehearses pause scenarios where the issuer might activate [`pause`](../reference/api.md) and how the bank will notify clients.
 
 ```mermaid
 sequenceDiagram
@@ -22,9 +22,9 @@ sequenceDiagram
 
 ## Daily Settlement Operations
 
-- **Fiat deposits → LKRC issuance** – Bank ingest fiat wires, reconcile deposits, and notify issuer operations to execute [`mint`](../../README.md#core-functions). The bank updates its core banking ledger to reflect token delivery.
-- **Fiat payouts → Token redemption** – When clients request fiat, the bank coordinates with issuer treasury to call [`burn`](../../README.md#core-functions). Bank compliance confirms the requesting address is not blacklisted via [`isBlacklisted`](../../README.md#core-functions).
-- **Blacklist synchronization** – Bank monitors regulator lists and informs issuer if a client must be blocked, prompting [`addToBlacklist`](../../README.md#core-functions). Bank updates internal CRM to prevent future transfers.
+- **Fiat deposits → LKRC issuance** – Bank ingest fiat wires, reconcile deposits, and notify issuer operations to execute [`mint`](../reference/api.md). The bank updates its core banking ledger to reflect token delivery.
+- **Fiat payouts → Token redemption** – When clients request fiat, the bank coordinates with issuer treasury to call [`burn`](../reference/api.md). Bank compliance confirms the requesting address is not blacklisted via [`isBlacklisted`](../reference/api.md).
+- **Blacklist synchronization** – Bank monitors regulator lists and informs issuer if a client must be blocked, prompting [`addToBlacklist`](../reference/api.md). Bank updates internal CRM to prevent future transfers.
 
 ```mermaid
 sequenceDiagram
@@ -58,9 +58,9 @@ stateDiagram-v2
 
 ## Edge Cases & Governance Touchpoints
 
-- **Payment network outage** – If the bank cannot settle fiat, it coordinates with governance to trigger [`pause`](../../README.md#core-functions) so clients do not receive tokens without banking rails. Governance logs the decision and shares resumption criteria.
-- **Regulator freeze** – Upon receiving a legal hold, bank compliance requires issuer to execute [`addToBlacklist`](../../README.md#core-functions) and possibly [`destroyBlackFunds`](../../README.md#core-functions). Governance collects case IDs and references them in their decision ledger.
-- **Dispute resolution** – If a client disputes a blacklist action, the bank submits evidence to the governance appeals committee. After review, the committee may call [`removeFromBlacklist`](../../README.md#core-functions) and share an attested resolution letter.
+- **Payment network outage** – If the bank cannot settle fiat, it coordinates with governance to trigger [`pause`](../reference/api.md) so clients do not receive tokens without banking rails. Governance logs the decision and shares resumption criteria.
+- **Regulator freeze** – Upon receiving a legal hold, bank compliance requires issuer to execute [`addToBlacklist`](../reference/api.md) and possibly [`destroyBlackFunds`](../reference/api.md). Governance collects case IDs and references them in their decision ledger.
+- **Dispute resolution** – If a client disputes a blacklist action, the bank submits evidence to the governance appeals committee. After review, the committee may call [`removeFromBlacklist`](../reference/api.md) and share an attested resolution letter.
 
 ```mermaid
 sequenceDiagram

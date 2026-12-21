@@ -1,573 +1,268 @@
 # API Reference
 
-Complete reference documentation for all LKRC stablecoin functions, events, and modifiers.
+Functions, events and roles of the two contracts: the token [`LKRC`](../../contracts/LKRC.sol) and [`LKRCSpender`](../../contracts/LKRCSpender.sol). Call every function on the proxy address. Reverts are custom errors, listed in the [Error Reference](errors.md).
 
-## Contract Information
+## LKRC token
 
-- **Name**: LKRC Token
-- **Symbol**: LKRC
-- **Decimals**: 18
-- **Solidity Version**: ^0.8.19
-- **License**: MIT
+| | |
+| --- | --- |
+| Name | `LKRC Token` |
+| Symbol | `LKRC` |
+| Decimals | `18` |
+| Solidity | `0.8.28` |
+| Base | OpenZeppelin Contracts Upgradeable 5.x |
+| Proxy | ERC1967, upgraded through UUPS |
 
-## Constructor
+### Initialization
 
-### `constructor(uint256 _initialSupply, address initialOwner)`
+#### `initialize(uint256 initialSupply, address admin, address masterMinter, address pauser, address blacklister, address whitelister, address upgrader)`
 
-Initializes the LKRC token contract with an initial supply and owner.
+Called once, in the transaction that deploys the proxy. Grants one role to each address and mints `initialSupply` whole tokens to `admin`. Reverts with `ZeroAddress()` if any address is zero. The transfer whitelist starts on and empty, and there are no minters.
 
-**Parameters:**
-- `_initialSupply` (uint256): Initial token supply in whole tokens (automatically converted to wei by multiplying by 10^18)
-- `initialOwner` (address): Address that will own the contract and receive the initial supply
+### ERC20
 
-**Example:**
-```solidity
-// Deploy with 1 million tokens to deployer address
-LKRC lkrc = new LKRC(1000000, msg.sender);
+| Function | Notes |
+| --- | --- |
+| `name()`, `symbol()`, `decimals()`, `totalSupply()`, `balanceOf(account)`, `allowance(owner, spender)` | Standard views |
+| `transfer(to, value)` | Moves the caller's tokens. Subject to the transfer rule below. |
+| `transferFrom(from, to, value)` | Moves `from`'s tokens using the caller's allowance. Subject to the transfer rule. |
+| `approve(spender, value)` | Sets an allowance. Reverts when the caller or `spender` is blacklisted. Works while paused. |
+
+**Transfer rule.** A transfer reverts when:
+
+- the token is paused (`EnforcedPause`),
+- the sender, the recipient or the caller is blacklisted (`AccountBlacklisted`),
+- the whitelist is on and the sender or the recipient is not whitelisted (`AccountNotWhitelisted`).
+
+### Minting and burning
+
+#### `mint(address to, uint256 amount)`
+
+`MINTER_ROLE`. Mints `amount` (in wei) to `to` and reduces the caller's minter allowance by `amount`.
+
+Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when the whitelist is on and `to` is not whitelisted (`AccountNotWhitelisted`), when `to` is blacklisted, or while paused.
+
+#### `burn(uint256 amount)`
+
+`MINTER_ROLE`. Burns `amount` from the caller's own balance. Does not restore minter allowance. Reverts while paused.
+
+#### `configureMinter(address minter, uint256 minterAllowedAmount)`
+
+`MASTER_MINTER_ROLE`. Grants `MINTER_ROLE` to `minter` if it does not hold it, and sets its allowance to `minterAllowedAmount`. This replaces the allowance, it does not add to it. Emits `MinterConfigured`.
+
+#### `removeMinter(address minter)`
+
+`MASTER_MINTER_ROLE`. Revokes `MINTER_ROLE` and clears the allowance. Reverts with `NotMinter` if the account is not a minter. Emits `MinterRemoved`.
+
+#### Views
+
+| Function | Returns |
+| --- | --- |
+| `minterAllowance(minter)` | Wei the minter may still mint |
+| `isMinter(account)` | Whether the account holds `MINTER_ROLE` |
+
+### Pause
+
+| Function | Role | Effect |
+| --- | --- | --- |
+| `pause()` | `PAUSER_ROLE` | Blocks transfers, mints and burns, including `destroyBlackFunds` |
+| `unpause()` | `PAUSER_ROLE` | Resumes them |
+| `paused()` | Anyone | Current state |
+
+Approvals, permits, role changes, list changes and `cancelAuthorization` still work while paused.
+
+### Blacklist
+
+All state-changing functions need `BLACKLISTER_ROLE`.
+
+| Function | Effect |
+| --- | --- |
+| `addToBlacklist(account)` | Lists the account. Reverts with `AccountAlreadyBlacklisted` if it is listed. |
+| `removeFromBlacklist(account)` | Unlists the account. Reverts with `AccountNotBlacklisted` if it is not listed. |
+| `addToBlacklistBatch(accounts)` | Lists each account, skipping ones already listed |
+| `removeFromBlacklistBatch(accounts)` | Unlists each account, skipping ones not listed |
+| `destroyBlackFunds(blackListedUser)` | Burns the whole balance of a blacklisted account. Emits `DestroyedBlackFunds`. |
+| `isBlacklisted(account)`, `blacklist(account)` | Whether the account is listed |
+
+### Whitelist
+
+| Function | Role | Effect |
+| --- | --- | --- |
+| `addToWhitelist(account)` | `WHITELISTER_ROLE` | Lists the account. Reverts with `AccountAlreadyWhitelisted` if it is listed. |
+| `removeFromWhitelist(account)` | `WHITELISTER_ROLE` | Unlists the account. Reverts with `AccountNotWhitelisted` if it is not listed. |
+| `addToWhitelistBatch(accounts)` | `WHITELISTER_ROLE` | Lists each account, skipping ones already listed |
+| `removeFromWhitelistBatch(accounts)` | `WHITELISTER_ROLE` | Unlists each account, skipping ones not listed |
+| `setWhitelistEnabled(enabled)` | `DEFAULT_ADMIN_ROLE` | Switches the whitelist rule on or off. Reverts with `WhitelistEnabledUnchanged` if it is already in that state. |
+| `isWhitelisted(account)` | Anyone | Whether the account is listed |
+| `isWhitelistEnabled()` | Anyone | Whether the rule is on. True after deployment. |
+
+The list is kept while the rule is off and can still be edited, so switching it back on restores the same rule.
+
+### EIP-2612 permit
+
+#### `permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)`
+
+Sets `owner`'s allowance for `spender` from `owner`'s ECDSA signature. Anyone may submit it. Reverts when `owner` or `spender` is blacklisted, when the deadline has passed (`ERC2612ExpiredSignature`) or when the signature does not match (`ERC2612InvalidSigner`).
+
+`nonces(owner)` returns the next permit nonce and `DOMAIN_SEPARATOR()` the signing domain: name `LKRC Token`, version `1`, the chain id and the proxy address.
+
+### EIP-3009 authorizations
+
+Typed data for all three functions is signed under the same domain as `permit`. `nonce` is any 32 bytes the holder picks, so several authorizations can be outstanding at once.
+
+| Function | Who may submit | Effect |
+| --- | --- | --- |
+| `transferWithAuthorization(from, to, value, validAfter, validBefore, nonce, v, r, s)` | Anyone | Moves `value` from `from` to `to` |
+| `receiveWithAuthorization(from, to, value, validAfter, validBefore, nonce, v, r, s)` | Only `to` | Same. Use it when a contract pulls the payment, so nobody else can submit the signature first. |
+| `cancelAuthorization(authorizer, nonce, v, r, s)` | Anyone | Marks an unused nonce as used. Works while paused. |
+| `authorizationState(authorizer, nonce)` | Anyone | Whether the nonce was used or cancelled |
+
+An authorization is valid only while `validAfter < block.timestamp < validBefore`, and works once. The transfer follows the transfer rule, and a transfer that fails leaves the nonce unused. Signatures may come from an EOA, or from a smart account through ERC-1271 when its signature is 65 bytes.
+
+Type strings:
+
+```
+TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+CancelAuthorization(address authorizer,bytes32 nonce)
 ```
 
-**Events Emitted:**
-- `Transfer(address(0), initialOwner, _initialSupply * 10**18)`
-- `OwnershipTransferred(address(0), initialOwner)`
+### Roles
 
----
+| Function | Notes |
+| --- | --- |
+| `hasRole(role, account)` | Whether the account holds the role |
+| `getRoleAdmin(role)` | The role that grants and revokes `role` |
+| `grantRole(role, account)`, `revokeRole(role, account)` | Callable by the role's admin |
+| `renounceRole(role, callerConfirmation)` | Gives up the caller's own role |
 
-## ERC20 Standard Functions
+| Role constant | Admin |
+| --- | --- |
+| `DEFAULT_ADMIN_ROLE` | Itself |
+| `MASTER_MINTER_ROLE`, `PAUSER_ROLE`, `BLACKLISTER_ROLE`, `WHITELISTER_ROLE`, `UPGRADER_ROLE` | `DEFAULT_ADMIN_ROLE` |
+| `MINTER_ROLE` | `MASTER_MINTER_ROLE` |
 
-### `name() → string`
+Prefer `configureMinter` over `grantRole(MINTER_ROLE, ...)`: a minter granted directly has an allowance of zero.
 
-Returns the name of the token.
+### Upgrades
 
-**Returns:** `"LKRC Token"`
+#### `upgradeToAndCall(address newImplementation, bytes data)`
 
-### `symbol() → string`
+`UPGRADER_ROLE`. Points the proxy at a new implementation and, if `data` is not empty, calls it on the proxy in the same transaction. Use [`scripts/upgrade.ts`](../../scripts/upgrade.ts), which checks the storage layout first.
 
-Returns the token symbol.
+### Events
 
-**Returns:** `"LKRC"`
+| Event | Indexed |
+| --- | --- |
+| `Transfer(from, to, value)` | `from`, `to` |
+| `Approval(owner, spender, value)` | `owner`, `spender` |
+| `MinterConfigured(minter, minterAllowedAmount)` | `minter` |
+| `MinterRemoved(oldMinter)` | `oldMinter` |
+| `AddedToBlacklist(account)`, `RemovedFromBlacklist(account)` | `account` |
+| `DestroyedBlackFunds(blackListedUser, balance)` | `blackListedUser` |
+| `AddedToWhitelist(account)`, `RemovedFromWhitelist(account)` | `account` |
+| `WhitelistEnabledUpdated(enabled)` | None |
+| `AuthorizationUsed(authorizer, nonce)`, `AuthorizationCanceled(authorizer, nonce)` | `authorizer`, `nonce` |
+| `Paused(account)`, `Unpaused(account)` | None |
+| `RoleGranted(role, account, sender)`, `RoleRevoked(role, account, sender)` | All three |
+| `Upgraded(implementation)` | `implementation` |
 
-### `decimals() → uint8`
+## LKRCSpender
 
-Returns the number of decimals used for token amounts.
+Lets a holder delegate rate limited spending of their LKRC, or sign a single payment. The holder first approves the spender proxy on the token. That allowance is the ceiling across all of the holder's delegations and signed payments.
 
-**Returns:** `18`
+### Initialization
 
-### `totalSupply() → uint256`
+#### `initialize(address token_, address admin, address pauser, address upgrader)`
 
-Returns the total token supply in wei.
+Called once through the proxy. Sets the token (the LKRC proxy) and grants the three roles. `EXECUTOR_ROLE` is granted afterwards by the admin. Reverts with `ZeroAddress()` if any address is zero.
 
-**Returns:** Total supply including all minted tokens minus burned tokens.
+### Delegations
 
-### `balanceOf(address account) → uint256`
+#### `createDelegation(address executor, address payee, uint256 maxPerSpend, uint256 periodLimit, uint64 period, uint64 validUntil) → uint256 id`
 
-Returns the token balance of a specific account.
+Creates a delegation over the caller's tokens. Ids start at 1.
 
-**Parameters:**
-- `account` (address): Address to query the balance of
+| Parameter | Meaning |
+| --- | --- |
+| `executor` | The only address that may call `spend`. `address(0)` means any holder of `EXECUTOR_ROLE`. |
+| `payee` | The only allowed recipient. `address(0)` lets the executor choose. |
+| `maxPerSpend` | Most one spend may move. `0` means only `periodLimit` applies. Must not exceed `periodLimit`. |
+| `periodLimit` | Most that may be spent per window. Must be above zero. |
+| `period` | Window length in seconds. `0` makes `periodLimit` a lifetime cap. |
+| `validUntil` | Unix time after which the delegation stops working. `0` means no expiry. |
 
-**Returns:** Token balance in wei.
+Reverts with `InvalidLimits()` or `InvalidExpiry()`. Works while paused.
 
-### `transfer(address to, uint256 amount) → bool`
+#### `revokeDelegation(uint256 id)`
 
-Transfers tokens from the caller to a recipient.
+Permanently stops a delegation. Only its owner may call it. Works while paused.
 
-**Parameters:**
-- `to` (address): Recipient address
-- `amount` (uint256): Amount of tokens to transfer in wei
+#### `spend(uint256 id, address owner, address to, uint256 amount, bytes32 paymentRef)`
 
-**Returns:** `true` if successful
+Moves `amount` of the delegation owner's tokens to `to`. The caller must be the delegation's executor, or hold `EXECUTOR_ROLE` when the executor is unset.
 
-**Modifiers:**
-- `nonReentrant`: Prevents reentrancy attacks
-- `whenNotPaused`: Requires contract not to be paused
-- `notBlacklisted(msg.sender)`: Caller must not be blacklisted
-- `notBlacklisted(to)`: Recipient must not be blacklisted
+`owner` is the holder the caller means to charge. The call reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the one read back from `getDelegation(id)`.
 
-**Reverts:**
-- "LKRC: account is blacklisted" - If sender or recipient is blacklisted
-- "Pausable: paused" - If contract is paused
-- "ERC20: transfer amount exceeds balance" - If sender has insufficient balance
+A non-zero `paymentRef` works once per delegation. Pass `bytes32(0)` to skip that check.
 
-**Events Emitted:**
-- `Transfer(msg.sender, to, amount)`
+Checks run in this order: not paused, delegation exists, owner matches, not revoked, caller is the executor, not expired, `to` is allowed, `amount` is above zero and within `maxPerSpend`, the reference is unused, the amount fits the current window, and finally the token transfer.
 
-**Example:**
-```solidity
-// Transfer 100 tokens
-lkrc.transfer(recipientAddress, 100 * 10**18);
+### Actions by signature
+
+The holder signs an EIP-712 message under the spender's domain (name `LKRCSpender`, version `1`, the chain id, the spender proxy address) and anyone may submit it. Each message carries the holder's current `nonces(owner)` value and a `deadline`. All three message types share that one sequential nonce. Signatures may be ECDSA, or ERC-1271 signatures of any length.
+
+| Function | Effect |
+| --- | --- |
+| `createDelegationBySig(DelegationRequest request, uint256 deadline, bytes signature) → uint256 id` | Creates the delegation in `request`. `request` holds `owner`, `executor`, `payee`, `maxPerSpend`, `periodLimit`, `period` and `validUntil`. |
+| `revokeDelegationBySig(uint256 id, address owner, uint256 deadline, bytes signature)` | Revokes delegation `id`. Works while paused. |
+| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. A non-zero `paymentRef` works once per holder. |
+
+Type strings:
+
+```
+CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
+RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
 ```
 
-### `transferFrom(address from, address to, uint256 amount) → bool`
-
-Transfers tokens from one address to another using the allowance mechanism.
-
-**Parameters:**
-- `from` (address): Sender address
-- `to` (address): Recipient address
-- `amount` (uint256): Amount of tokens to transfer in wei
-
-**Returns:** `true` if successful
-
-**Modifiers:**
-- `nonReentrant`: Prevents reentrancy attacks
-- `whenNotPaused`: Requires contract not to be paused
-- `notBlacklisted(from)`: Sender must not be blacklisted
-- `notBlacklisted(to)`: Recipient must not be blacklisted
-- `notBlacklisted(msg.sender)`: Caller must not be blacklisted
-
-**Reverts:**
-- "LKRC: account is blacklisted" - If any party is blacklisted
-- "Pausable: paused" - If contract is paused
-- "ERC20: insufficient allowance" - If allowance is insufficient
-
-**Events Emitted:**
-- `Transfer(from, to, amount)`
-- `Approval(from, msg.sender, newAllowance)` (if allowance updated)
-
-### `approve(address spender, uint256 amount) → bool`
-
-Sets the allowance for a spender to transfer tokens on behalf of the caller.
-
-**Parameters:**
-- `spender` (address): Address authorized to spend tokens
-- `amount` (uint256): Maximum amount the spender can transfer in wei
-
-**Returns:** `true` if successful
-
-**Modifiers:**
-- `nonReentrant`: Prevents reentrancy attacks
-- `notBlacklisted(msg.sender)`: Caller must not be blacklisted
-- `notBlacklisted(spender)`: Spender must not be blacklisted
-
-**Reverts:**
-- "LKRC: account is blacklisted" - If caller or spender is blacklisted
-
-**Events Emitted:**
-- `Approval(msg.sender, spender, amount)`
-
-### `allowance(address owner, address spender) → uint256`
-
-Returns the remaining number of tokens that spender is allowed to spend on behalf of owner.
-
-**Parameters:**
-- `owner` (address): Token owner address
-- `spender` (address): Spender address
-
-**Returns:** Remaining allowance in wei.
-
----
-
-## Administrative Functions
-
-### `mint(address to, uint256 amount)`
-
-Mints new tokens to a specified address. Only callable by the owner.
-
-**Parameters:**
-- `to` (address): Recipient address
-- `amount` (uint256): Amount of tokens to mint in wei
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-- `nonReentrant`: Prevents reentrancy attacks
-- `notBlacklisted(to)`: Recipient must not be blacklisted
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "LKRC: account is blacklisted" - If recipient is blacklisted
-
-**Events Emitted:**
-- `Transfer(address(0), to, amount)`
-
-**Example:**
-```solidity
-// Mint 1000 tokens to user address
-lkrc.mint(userAddress, 1000 * 10**18);
-```
-
-**Gas Cost:** ~45,000-60,000 gas
-
-### `burn(uint256 amount)`
-
-Burns tokens from the owner's balance. Only callable by the owner.
-
-**Parameters:**
-- `amount` (uint256): Amount of tokens to burn in wei
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-- `nonReentrant`: Prevents reentrancy attacks
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "ERC20: burn amount exceeds balance" - If owner has insufficient balance
-
-**Events Emitted:**
-- `Transfer(owner(), address(0), amount)`
-
-**Example:**
-```solidity
-// Burn 500 tokens from owner balance
-lkrc.burn(500 * 10**18);
-```
-
-**Gas Cost:** ~30,000-45,000 gas
-
----
-
-## Pause Functions
-
-### `pause()`
-
-Pauses all token transfers, approvals, minting, and burning. Only callable by the owner.
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "Pausable: paused" - If already paused
-
-**Events Emitted:**
-- `Paused(msg.sender)`
-
-**Example:**
-```solidity
-// Emergency pause
-lkrc.pause();
-```
-
-**Gas Cost:** ~30,000 gas
-
-### `unpause()`
-
-Resumes normal operations after a pause. Only callable by the owner.
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "Pausable: not paused" - If not currently paused
-
-**Events Emitted:**
-- `Unpaused(msg.sender)`
-
-**Example:**
-```solidity
-// Resume operations
-lkrc.unpause();
-```
-
-**Gas Cost:** ~30,000 gas
-
----
-
-## Blacklist Functions
-
-### `addToBlacklist(address account)`
-
-Adds an address to the blacklist. Only callable by the owner.
-
-**Parameters:**
-- `account` (address): Address to blacklist
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "LKRC: account is already blacklisted" - If address is already blacklisted
-
-**Events Emitted:**
-- `AddedToBlacklist(account)`
-
-**Example:**
-```solidity
-// Blacklist a suspicious address
-lkrc.addToBlacklist(suspiciousAddress);
-```
-
-**Gas Cost:** ~45,000 gas
-
-### `removeFromBlacklist(address account)`
-
-Removes an address from the blacklist. Only callable by the owner.
-
-**Parameters:**
-- `account` (address): Address to remove from blacklist
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "LKRC: account is not blacklisted" - If address is not blacklisted
-
-**Events Emitted:**
-- `RemovedFromBlacklist(account)`
-
-**Example:**
-```solidity
-// Remove from blacklist after review
-lkrc.removeFromBlacklist(addressToRestore);
-```
-
-**Gas Cost:** ~30,000 gas
-
-### `addToBlacklistBatch(address[] calldata accounts)`
-
-Adds multiple addresses to the blacklist in a single transaction. Only callable by the owner.
-
-**Parameters:**
-- `accounts` (address[]): Array of addresses to blacklist
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Events Emitted:**
-- `AddedToBlacklist(account)` for each newly blacklisted address
-
-**Example:**
-```solidity
-// Batch blacklist multiple addresses
-address[] memory addresses = new address[](3);
-addresses[0] = address1;
-addresses[1] = address2;
-addresses[2] = address3;
-lkrc.addToBlacklistBatch(addresses);
-```
-
-**Gas Cost:** ~25,000 + 20,000 per address
-
-### `removeFromBlacklistBatch(address[] calldata accounts)`
-
-Removes multiple addresses from the blacklist in a single transaction. Only callable by the owner.
-
-**Parameters:**
-- `accounts` (address[]): Array of addresses to remove from blacklist
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Events Emitted:**
-- `RemovedFromBlacklist(account)` for each address removed
-
-**Example:**
-```solidity
-// Batch remove from blacklist
-address[] memory addresses = new address[](3);
-addresses[0] = address1;
-addresses[1] = address2;
-addresses[2] = address3;
-lkrc.removeFromBlacklistBatch(addresses);
-```
-
-**Gas Cost:** ~25,000 + 15,000 per address
-
-### `isBlacklisted(address account) → bool`
-
-Checks if an address is blacklisted.
-
-**Parameters:**
-- `account` (address): Address to check
-
-**Returns:** `true` if blacklisted, `false` otherwise
-
-**Example:**
-```solidity
-// Check blacklist status
-bool isBlocked = lkrc.isBlacklisted(userAddress);
-```
-
-**Gas Cost:** ~2,500 gas (view function)
-
-### `destroyBlackFunds(address blackListedUser)`
-
-Burns all tokens held by a blacklisted address. Only callable by the owner.
-
-**Parameters:**
-- `blackListedUser` (address): Blacklisted address whose funds will be destroyed
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-- `nonReentrant`: Prevents reentrancy attacks
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "LKRC: account is not blacklisted" - If address is not blacklisted
-
-**Events Emitted:**
-- `DestroyedBlackFunds(blackListedUser, balance)`
-- `Transfer(blackListedUser, address(0), balance)`
-
-**Example:**
-```solidity
-// Destroy funds from sanctioned address
-lkrc.destroyBlackFunds(sanctionedAddress);
-```
-
-**Gas Cost:** ~40,000-50,000 gas
-
----
-
-## Ownership Functions
-
-### `owner() → address`
-
-Returns the current owner of the contract.
-
-**Returns:** Owner address
-
-### `transferOwnership(address newOwner)`
-
-Transfers ownership of the contract to a new address. Only callable by the current owner.
-
-**Parameters:**
-- `newOwner` (address): New owner address (cannot be zero address)
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Reverts:**
-- "Ownable: caller is not the owner" - If caller is not the owner
-- "Ownable: new owner is the zero address" - If newOwner is zero address
-
-**Events Emitted:**
-- `OwnershipTransferred(previousOwner, newOwner)`
-
-**Example:**
-```solidity
-// Transfer to multi-sig wallet
-lkrc.transferOwnership(multiSigWalletAddress);
-```
-
-### `renounceOwnership()`
-
-Renounces ownership, leaving the contract without an owner. Only callable by the owner.
-
-**Warning:** This will permanently disable all owner-only functions. Use with extreme caution.
-
-**Modifiers:**
-- `onlyOwner`: Only contract owner can call
-
-**Events Emitted:**
-- `OwnershipTransferred(previousOwner, address(0))`
-
----
-
-## Events
-
-### `Transfer(address indexed from, address indexed to, uint256 value)`
-
-Emitted when tokens are transferred, including minting (from = 0) and burning (to = 0).
-
-**Parameters:**
-- `from`: Source address (0x0 for minting)
-- `to`: Destination address (0x0 for burning)
-- `value`: Amount transferred in wei
-
-### `Approval(address indexed owner, address indexed spender, uint256 value)`
-
-Emitted when an allowance is set via `approve()`.
-
-**Parameters:**
-- `owner`: Token owner address
-- `spender`: Spender address
-- `value`: Allowance amount in wei
-
-### `AddedToBlacklist(address indexed account)`
-
-Emitted when an address is added to the blacklist.
-
-**Parameters:**
-- `account`: Address that was blacklisted
-
-### `RemovedFromBlacklist(address indexed account)`
-
-Emitted when an address is removed from the blacklist.
-
-**Parameters:**
-- `account`: Address that was removed from blacklist
-
-### `DestroyedBlackFunds(address indexed blackListedUser, uint256 balance)`
-
-Emitted when funds from a blacklisted address are destroyed.
-
-**Parameters:**
-- `blackListedUser`: Address whose funds were destroyed
-- `balance`: Amount of funds destroyed in wei
-
-### `Paused(address account)`
-
-Emitted when the contract is paused.
-
-**Parameters:**
-- `account`: Address that triggered the pause (always owner)
-
-### `Unpaused(address account)`
-
-Emitted when the contract is unpaused.
-
-**Parameters:**
-- `account`: Address that triggered the unpause (always owner)
-
-### `OwnershipTransferred(address indexed previousOwner, address indexed newOwner)`
-
-Emitted when ownership is transferred.
-
-**Parameters:**
-- `previousOwner`: Previous owner address
-- `newOwner`: New owner address
-
----
-
-## Modifiers
-
-### `onlyOwner`
-
-Restricts function access to the contract owner only.
-
-### `whenNotPaused`
-
-Requires the contract to not be in paused state.
-
-### `notBlacklisted(address account)`
-
-Requires the specified address to not be blacklisted.
-
-### `nonReentrant`
-
-Prevents reentrancy attacks by blocking nested calls.
-
----
-
-## State Variables
-
-### `blacklist` (mapping)
-
-```solidity
-mapping(address => bool) public blacklist
-```
-
-Public mapping that tracks blacklisted addresses. Returns `true` if address is blacklisted, `false` otherwise.
-
----
-
-## Gas Optimization Notes
-
-- Batch operations (`addToBlacklistBatch`, `removeFromBlacklistBatch`) are significantly more gas-efficient than multiple individual calls
-- View functions (`balanceOf`, `allowance`, `isBlacklisted`, etc.) consume no gas when called externally
-- Token amounts should be provided in wei (multiply by 10^18 for whole tokens)
-
----
-
-## Integration Tips
-
-1. Always check for blacklist status before attempting operations
-2. Monitor events for compliance and operational tracking
-3. Use batch operations when managing multiple addresses
-4. Implement proper error handling for all revert conditions
-5. Consider gas costs when performing administrative operations
-
-For more details, see [Integration Guide](../integration/exchanges.md).
+### Views
+
+| Function | Returns |
+| --- | --- |
+| `token()` | The LKRC proxy the spender pulls from |
+| `getDelegation(id)` | The stored delegation. `spentInPeriod` and `periodStart` are as of the last spend. |
+| `spendable(id)` | Most one `spend` could move now: the smallest of what the limits leave, the holder's allowance and the holder's balance. `0` when revoked, expired or paused. Does not check the token's own pause, blacklist or whitelist. |
+| `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
+| `isPaymentRefUsed(id, paymentRef)` | Whether a reference was used on a delegation |
+| `isSigPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference through `spendBySig` |
+| `nextDelegationId()` | The id the next delegation will get |
+| `nonces(owner)` | The holder's next signature nonce |
+| `DOMAIN_SEPARATOR()` | The EIP-712 domain separator |
+
+### Admin
+
+| Function | Role | Effect |
+| --- | --- | --- |
+| `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts `spend` and `spendBySig`. Creating and revoking still work while paused. |
+| `grantRole`, `revokeRole` | `DEFAULT_ADMIN_ROLE` | Manages `EXECUTOR_ROLE`, `PAUSER_ROLE` and `UPGRADER_ROLE` |
+| `upgradeToAndCall(newImplementation, data)` | `UPGRADER_ROLE` | UUPS upgrade |
+
+### Events
+
+| Event | Indexed |
+| --- | --- |
+| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | `id`, `owner`, `executor` |
+| `DelegationRevoked(id, owner)` | `id`, `owner` |
+| `Spent(id, owner, to, executor, amount, paymentRef)` | `id`, `owner`, `to` |
+| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `owner`, `to` |
+
+Plus `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked` and `Upgraded`.
+
+## Integration tips
+
+- Amounts are in wei: `1 LKRC = 10 ** 18`.
+- Take a delegation's id from the `DelegationCreated` event of a final transaction, not from `nextDelegationId()` or a simulated call.
+- A relayer that submits a signature should treat "already done" as success, since anyone may submit the same signature first.
+- Read `isWhitelistEnabled()` and `isWhitelisted(account)` before sending to a new address.
+- Keep allowances to the spender at a working amount. The allowance bounds what a delegation or a signed payment can move.
