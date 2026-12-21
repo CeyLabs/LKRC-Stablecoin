@@ -157,7 +157,7 @@ CancelAuthorization(address authorizer,bytes32 nonce)
 | `acceptDefaultAdminTransfer()` | The new admin. Completes the handover once `defaultAdminDelay()` seconds have passed. |
 | `cancelDefaultAdminTransfer()` | `DEFAULT_ADMIN_ROLE`. Calls a pending handover off. |
 | `defaultAdmin()`, `pendingDefaultAdmin()`, `defaultAdminDelay()` | The admin, a pending handover with the time it can be accepted, and the delay. |
-| `changeDefaultAdminDelay(newDelay)`, `rollbackDefaultAdminDelayChange()` | `DEFAULT_ADMIN_ROLE`. Changes the delay, itself after a wait. |
+| `changeDefaultAdminDelay(newDelay)`, `rollbackDefaultAdminDelay()` | `DEFAULT_ADMIN_ROLE`. Changes the delay, itself after a wait. |
 
 | Role constant | Admin |
 | --- | --- |

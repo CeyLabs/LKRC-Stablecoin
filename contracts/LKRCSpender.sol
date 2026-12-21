@@ -672,7 +672,8 @@ contract LKRCSpender is
 
         (uint64 start, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
         if (start != $.executorWindowStart) $.executorWindowStart = start;
-        uint256 available = limit > spent ? limit - spent : 0;
+        // Never more than the limit: a spend is refused beyond it, and setting the limit starts at zero.
+        uint256 available = limit - spent;
         if (amount > available) revert ExecutorLimitExceeded(amount, available);
         $.executorSpentInWindow = spent + amount;
     }
@@ -682,7 +683,7 @@ contract LKRCSpender is
         uint256 limit = $.executorLimit;
         if (limit == 0) return type(uint256).max;
         (, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
-        return limit > spent ? limit - spent : 0;
+        return limit - spent;
     }
 
     /// @dev Checks who may submit a `Spend` signature: the submitter the owner named, if any, and

@@ -40,6 +40,78 @@ describe("LKRC zero value transfers", function () {
   });
 });
 
+describe("LKRC zero value authorizations", function () {
+  it("refuses a relayed authorization for zero, and accepts it from the holder", async function () {
+    const { ethers, token, proxyAddress, signers } = await fixture();
+    const { alice, bob, carol } = signers;
+    const { networkHelpers } = await connectionPromise;
+    const { chainId } = await ethers.provider.getNetwork();
+    const domain = { name: await token.name(), version: "1", chainId, verifyingContract: proxyAddress };
+    const types = {
+      TransferWithAuthorization: [
+        { name: "from", type: "address" },
+        { name: "to", type: "address" },
+        { name: "value", type: "uint256" },
+        { name: "validAfter", type: "uint256" },
+        { name: "validBefore", type: "uint256" },
+        { name: "nonce", type: "bytes32" },
+      ],
+    };
+    const message = {
+      from: alice.address,
+      to: bob.address,
+      value: 0n,
+      validAfter: 0n,
+      validBefore: BigInt(await networkHelpers.time.latest()) + 3600n,
+      nonce: ref("e1"),
+    };
+    const signature = await alice.signTypedData(domain, types, message);
+    const send = (caller: typeof alice) =>
+      token
+        .connect(caller)
+        ["transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,bytes)"](
+          message.from,
+          message.to,
+          message.value,
+          message.validAfter,
+          message.validBefore,
+          message.nonce,
+          signature,
+        );
+
+    await expect(send(carol))
+      .to.be.revertedWithCustomError(token, "ZeroValueTransferByThirdParty")
+      .withArgs(carol.address, alice.address);
+    // Rolled back with its nonce, so the holder can still submit it.
+    expect(await token.authorizationState(alice.address, message.nonce)).to.equal(false);
+    await expect(send(alice)).to.emit(token, "Transfer").withArgs(alice.address, bob.address, 0n);
+  });
+});
+
+describe("LKRC admin delay", function () {
+  it("changes the handover delay only after a wait, and lets the admin take the change back", async function () {
+    const { token, signers } = await fixture();
+    const { admin, alice } = signers;
+    const { networkHelpers } = await connectionPromise;
+    const shorter = ADMIN_DELAY / 2n;
+
+    await expect(token.connect(alice).changeDefaultAdminDelay(shorter)).to.be.revertedWithCustomError(
+      token,
+      "AccessControlUnauthorizedAccount",
+    );
+    await token.connect(admin).changeDefaultAdminDelay(shorter);
+    // Not yet: shortening waits out the difference.
+    expect(await token.defaultAdminDelay()).to.equal(ADMIN_DELAY);
+    await token.connect(admin).rollbackDefaultAdminDelay();
+    await networkHelpers.time.increase(ADMIN_DELAY);
+    expect(await token.defaultAdminDelay()).to.equal(ADMIN_DELAY);
+
+    await token.connect(admin).changeDefaultAdminDelay(shorter);
+    await networkHelpers.time.increase(ADMIN_DELAY - shorter + 1n);
+    expect(await token.defaultAdminDelay()).to.equal(shorter);
+  });
+});
+
 describe("LKRCSpender admin and upgrader rules", function () {
   it("keeps UPGRADER_ROLE out of the admin's reach", async function () {
     const { spender, signers } = await spenderFixture();
@@ -107,6 +179,11 @@ describe("LKRCSpender executor limit", function () {
     });
     expect(await other.getFunction("executorLimit")()).to.deep.equal([units(50n), DAY, units(50n)]);
 
+    // A cap without a window is refused at initialization too.
+    await expect(
+      upgradesApi.deployProxy(Spender, [proxyAddress, a, a, a, 0n, units(50n), 0n], { kind: "uups" }),
+    ).to.be.revertedWithCustomError(Spender, "InvalidLimits");
+
     await expect(spender.connect(executor).setExecutorLimit(units(1n), DAY))
       .to.be.revertedWithCustomError(spender, "AccessControlUnauthorizedAccount")
       .withArgs(executor.address, ethers.ZeroHash);
@@ -170,6 +247,21 @@ describe("LKRCSpender executor limit", function () {
     await spender.connect(bob).spend(4n, alice.address, merchant.address, units(200n), ref("06"));
     expect((await spender.executorLimit()).available).to.equal(units(10n));
     expect(await token.balanceOf(merchant.address)).to.equal(units(200n));
+  });
+
+  it("starts a fresh window whenever it is set, also after spends", async function () {
+    const { spender, units, signers } = await capped();
+    const { admin, alice, executor, merchant } = signers;
+
+    await spender.connect(executor).spend(1n, alice.address, merchant.address, units(80n), ref("08"));
+    // Lowered below what was already spent: the new limit counts from now.
+    await spender.connect(admin).setExecutorLimit(units(30n), DAY);
+    expect((await spender.executorLimit()).available).to.equal(units(30n));
+    await spender.connect(executor).spend(1n, alice.address, merchant.address, units(30n), ref("09"));
+    expect((await spender.executorLimit()).available).to.equal(0n);
+    await expect(spender.connect(executor).spend(1n, alice.address, merchant.address, 1n, ref("0a")))
+      .to.be.revertedWithCustomError(spender, "ExecutorLimitExceeded")
+      .withArgs(1n, 0n);
   });
 
   it("can be lowered at once and removed by the admin", async function () {
