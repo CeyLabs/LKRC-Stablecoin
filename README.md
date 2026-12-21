@@ -474,6 +474,18 @@ A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you se
 - Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters with allowances that match the reserves you hold.
 - Run static analysis, for example `slither . --filter-paths node_modules`.
 
+### Safe (or other contract) accounts as role holders
+
+Every role, on both contracts, can be held by a contract such as a [Safe](https://safe.global). Role checks use `msg.sender` only, nothing checks `tx.origin` or whether the caller has code, and `initialize` only refuses the zero address. A Safe uses a role by executing a transaction that calls the function, so pass each Safe's address as that role's holder when deploying.
+
+Things to plan for:
+
+- **Roles that act often or fast.** `MINTER_ROLE` and the spender's `EXECUTOR_ROLE` need a signer quorum for every mint or spend when held by a Safe. That is fine for minting, but the executor is normally the payments backend's own hot key (an EOA, or a Safe module that the backend controls), since it has to call `spend` without people signing. Give `PAUSER_ROLE` a Safe with a low threshold so an incident can be stopped quickly.
+- **Deployment scripts.** When the role holders are Safes, the deployer holds no role. Leave `LKRC_MINTER` empty (it needs the deployer to be the master minter) and have the master minter Safe call `configureMinter` afterwards. `deploy-spender.ts` prints the `grantRole` call for `LKRC_SPENDER_EXECUTOR` instead of sending it. Have each Safe use a role once on testnet before mainnet, to check the addresses.
+- **Upgrades.** When the signer is not the upgrader, `upgrade.ts` deploys and checks the new implementation, then prints the `upgradeToAndCall` target and data. Propose that in the upgrader Safe (Transaction Builder), behind a timelock if you use one.
+- **Lock-out.** Do not revoke or renounce `DEFAULT_ADMIN_ROLE` from a Safe until another account holds it. With no admin, no role can be granted again, and only an upgrade can recover.
+- **A Safe that holds LKRC** (a treasury, or the admin if `LKRC_INITIAL_SUPPLY` is not 0) has to be whitelisted to move it. It can `approve` but not `permit`, which takes an ECDSA signature only. EIP-3009 authorizations take a 65-byte `v, r, s`, so a Safe can only use them as a 1-of-n Safe. The spender's `createDelegationBySig`, `revokeDelegationBySig` and `spendBySig` take ERC-1271 signatures of any length, so a multi-signer Safe can sign those, or simply call the spender directly.
+
 ## Project layout
 
 ```
