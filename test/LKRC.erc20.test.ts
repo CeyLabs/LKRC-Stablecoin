@@ -175,6 +175,12 @@ describe("LKRC ERC20 behaviour", function () {
     it("rejects the zero address", async function () {
       const { ethers, token, signers } = await fixture();
 
+      // The zero address is never whitelisted, so the whitelist refuses it first.
+      await expect(token.connect(signers.minter).mint(ethers.ZeroAddress, 1n))
+        .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
+        .withArgs(ethers.ZeroAddress);
+
+      await token.connect(signers.admin).setWhitelistEnabled(false);
       await expect(token.connect(signers.minter).mint(ethers.ZeroAddress, 1n))
         .to.be.revertedWithCustomError(token, "ERC20InvalidReceiver")
         .withArgs(ethers.ZeroAddress);
