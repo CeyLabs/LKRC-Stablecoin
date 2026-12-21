@@ -118,6 +118,7 @@ LKRC                               LKRCSpender
 - [ ] The three type hashes are distinct, so a signature for one action cannot be used for another.
 - [ ] A signature cannot be replayed, on this chain or another, or against the implementation address.
 - [ ] `spendBySig` moves exactly the signed amount to the signed recipient, and a non-zero payment reference works once per holder.
+- [ ] A `Spend` signature that names a submitter can be submitted only by that account, and one that names the zero address by anyone.
 
 ## Known limits
 

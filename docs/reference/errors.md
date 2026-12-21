@@ -64,6 +64,7 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 | `EnforcedPause()` | The spender is paused. | Wait for `unpause()`. |
 | `OwnerMismatch(id, expected, actual)` | The `owner` passed to `spend` is not the owner of delegation `id`. | The id in your records points at another holder's delegation. Re-read the id from the `DelegationCreated` event for this holder. Do not retry with `actual`. |
 | `NotExecutor(id, caller)` | The caller is not the delegation's executor, or lacks `EXECUTOR_ROLE` when the executor is unset. | Call from the right account. Check `isExecutor(id, account)`. |
+| `NotSubmitter(submitter, caller)` | The holder's `Spend` signature names a submitter and the caller of `spendBySig` is someone else. | Submit from the named account. |
 | `CallerBlacklisted(caller)` | The caller of `spend` or `spendBySig` is on the token's blacklist. | The account cannot spend until `BLACKLISTER_ROLE` removes it. |
 | `DelegationExpired(id)` | The current time is past `validUntil`. | The holder creates a new delegation. |
 | `PayeeNotAllowed(id, to)` | The delegation names a payee and `to` is a different address. | Pay the named payee. |

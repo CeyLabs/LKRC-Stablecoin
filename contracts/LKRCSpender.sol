@@ -66,7 +66,7 @@ contract LKRCSpender is
         "RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)"
     );
     bytes32 public constant SPEND_TYPEHASH = keccak256(
-        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)"
+        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)"
     );
     // solhint-enable gas-small-strings, max-line-length
 
@@ -163,6 +163,7 @@ contract LKRCSpender is
     error SignatureExpired(uint256 deadline);
     error InvalidSignature(address owner);
     error CallerBlacklisted(address caller);
+    error NotSubmitter(address submitter, address caller);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -301,26 +302,31 @@ contract LKRCSpender is
     }
 
     /// @notice Moves `amount` of `owner`'s tokens to `to` once, from a message `owner` signed for
-    /// exactly this payment. Anyone may submit it, and no delegation is involved: the signature
-    /// is the permission. The owner must have approved this contract on the token.
+    /// exactly this payment. No delegation is involved: the signature is the permission. Anyone
+    /// may submit it, unless the owner named a `submitter`. The owner must have approved this contract on the token.
     /// @param paymentRef Optional id of the payment (an invoice or order id, for example). It is
     /// part of what the owner signs, and a non-zero paymentRef can be paid only once per owner,
     /// counting `spend` on the owner's delegations as well,
     /// so a payment signed a second time by mistake cannot be paid twice.
+    /// @param submitter Optional. The only account that may submit this signature, or the zero
+    /// address to let anyone submit it. It is part of what the owner signs. A contract that takes
+    /// the payment as one step of its own call should be named here, so that nobody can submit
+    /// the signature on its own first and make that call revert.
     /// @param deadline Unix time after which the signature is no longer accepted.
     function spendBySig(
         address owner,
         address to,
         uint256 amount,
         bytes32 paymentRef,
+        address submitter,
         uint256 deadline,
         bytes calldata signature
     ) external whenNotPaused {
         if (owner == address(0) || to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
-        _checkCallerNotBlacklisted(_msgSender());
+        _checkSubmitter(submitter, _msgSender());
         bytes32 structHash = keccak256(
-            abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, _useNonce(owner), deadline)
+            abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, submitter, _useNonce(owner), deadline)
         );
         _checkSignature(owner, structHash, deadline, signature);
 
@@ -486,6 +492,13 @@ contract LKRCSpender is
         LKRCSpenderStorage storage $ = _getStorage();
         if ($.usedPaymentRefs[owner][paymentRef]) revert PaymentRefAlreadyUsed(owner, paymentRef);
         $.usedPaymentRefs[owner][paymentRef] = true;
+    }
+
+    /// @dev Checks who may submit a `Spend` signature: the submitter the owner named, if any, and
+    /// never an account on the token's blacklist.
+    function _checkSubmitter(address submitter, address caller) private view {
+        if (submitter != address(0) && submitter != caller) revert NotSubmitter(submitter, caller);
+        _checkCallerNotBlacklisted(caller);
     }
 
     /// @dev The token's blacklist stops a listed account from calling `transferFrom` itself, but

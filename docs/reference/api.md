@@ -216,14 +216,14 @@ The holder signs an EIP-712 message under the spender's domain (name `LKRCSpende
 | --- | --- |
 | `createDelegationBySig(DelegationRequest request, uint256 deadline, bytes signature) → uint256 id` | Creates the delegation in `request`. `request` holds `owner`, `executor`, `payee`, `maxPerSpend`, `periodLimit`, `period` and `validUntil`. |
 | `revokeDelegationBySig(uint256 id, address owner, uint256 deadline, bytes signature)` | Revokes delegation `id`. Works while paused. |
-| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. A non-zero `paymentRef` works once per holder, counting `spend` as well. Reverts with `CallerBlacklisted` when the submitter is on the token's blacklist. |
+| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, address submitter, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. `submitter` is optional: the zero address lets anyone submit, any other address lets only that account submit (`NotSubmitter` otherwise). A non-zero `paymentRef` works once per holder, counting `spend` as well. Reverts with `CallerBlacklisted` when the submitter is on the token's blacklist. |
 
 Type strings:
 
 ```
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
-Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)
 ```
 
 ### Views
