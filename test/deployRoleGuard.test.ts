@@ -1,9 +1,11 @@
 import { expect } from "chai";
 import {
+  assertDelaysAndLimits,
   assertRolesAreContracts,
   BASE_MAINNET_CHAIN_ID,
   GUARDED_SPENDER_ROLES,
   GUARDED_TOKEN_ROLES,
+  MIN_MAINNET_DELAY,
 } from "../scripts/roleGuard.js";
 
 const DEPLOYER = "0x00000000000000000000000000000000000000d1";
@@ -73,5 +75,64 @@ describe("deploy role guard", function () {
   it("guards the admin and the upgrader of the spender", async function () {
     expect([...GUARDED_SPENDER_ROLES]).to.deep.equal(["admin", "upgrader"]);
     expect([...GUARDED_TOKEN_ROLES]).to.deep.equal(["admin", "masterMinter", "upgrader"]);
+  });
+
+  describe("delays and limits", function () {
+    /** The timelock answers with its delay, everything else is not a timelock. */
+    const withDelay = (delay: bigint) => async (address: string) => (address === TIMELOCK ? delay : undefined);
+    const base = {
+      chainId: BASE_MAINNET_CHAIN_ID,
+      upgrader: TIMELOCK,
+      upgraderEnv: "LKRC_UPGRADER",
+      getMinDelay: withDelay(MIN_MAINNET_DELAY),
+      adminDelay: MIN_MAINNET_DELAY,
+      adminDelayEnv: "LKRC_ADMIN_DELAY",
+    };
+    const refusal = async (input: Parameters<typeof assertDelaysAndLimits>[0]) => {
+      try {
+        await assertDelaysAndLimits(input);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return undefined;
+    };
+
+    it("lets a deployment through with a 24 hour timelock, a 24 hour admin delay and a limit", async function () {
+      expect(await refusal(base)).to.equal(undefined);
+      expect(await refusal({ ...base, executorLimit: { value: 1n, env: "LKRC_SPENDER_EXECUTOR_LIMIT" } })).to.equal(
+        undefined,
+      );
+    });
+
+    it("refuses an upgrader that is not a timelock, such as a Safe on its own", async function () {
+      const message = await refusal({ ...base, upgrader: SAFE });
+      expect(message).to.contain("Refusing to deploy to Base mainnet");
+      expect(message).to.contain("upgrader (LKRC_UPGRADER)");
+      expect(message).to.contain("not a timelock");
+    });
+
+    it("refuses a timelock or an admin delay shorter than 24 hours", async function () {
+      const short = await refusal({ ...base, getMinDelay: withDelay(MIN_MAINNET_DELAY - 1n) });
+      expect(short).to.contain("It must be at least 24 hours");
+      const admin = await refusal({ ...base, adminDelay: 0n });
+      expect(admin).to.contain("LKRC_ADMIN_DELAY is 0 seconds");
+      expect(admin).not.to.contain("LKRC_UPGRADER");
+    });
+
+    it("refuses a spender without an executor limit, and lists every problem", async function () {
+      const message = await refusal({
+        ...base,
+        upgrader: SAFE,
+        adminDelay: 60n,
+        executorLimit: { value: 0n, env: "LKRC_SPENDER_EXECUTOR_LIMIT" },
+      });
+      expect(message).to.contain("not a timelock");
+      expect(message).to.contain("LKRC_ADMIN_DELAY is 60 seconds");
+      expect(message).to.contain("LKRC_SPENDER_EXECUTOR_LIMIT is 0");
+    });
+
+    it("does nothing on any other network", async function () {
+      expect(await refusal({ ...base, chainId: 84532n, upgrader: KEY, adminDelay: 0n })).to.equal(undefined);
+    });
   });
 });

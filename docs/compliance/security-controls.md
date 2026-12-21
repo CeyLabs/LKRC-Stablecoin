@@ -33,7 +33,7 @@ A minter can mint only up to the allowance `MASTER_MINTER_ROLE` set for it, and 
 
 ### Upgrades
 
-Both contracts are UUPS proxies. `UPGRADER_ROLE` can replace the implementation in one transaction, and a new implementation can change any rule on this page. The contracts enforce no delay and no second approver.
+Both contracts are UUPS proxies. `UPGRADER_ROLE` can replace the implementation, and a new implementation can change any rule on this page. The role is held by `LKRCTimelock`: an upgrade is scheduled by the multisig, waits at least 24 hours in public and can be cancelled in that time. The admin cannot grant the role, so there is no way around the delay.
 
 ## Controls on the spender
 
@@ -48,9 +48,9 @@ Both contracts are UUPS proxies. `UPGRADER_ROLE` can replace the implementation 
 
 Access is by role on both contracts. See [Governance Roles](../governance/roles.md) for the full tables. The points that matter for security:
 
-- `DEFAULT_ADMIN_ROLE` can grant itself any role it administers, including `UPGRADER_ROLE` and `MASTER_MINTER_ROLE`.
+- `DEFAULT_ADMIN_ROLE` can grant the roles it administers, including `MASTER_MINTER_ROLE` and `BLACKLISTER_ROLE`, at once. It cannot grant `UPGRADER_ROLE`.
 - A role is as strong as the account holding it. A threshold or a delay exists only if the holder is a multisig or a timelock.
-- Moving a role is a grant followed by a revoke. Handing over `DEFAULT_ADMIN_ROLE` is a single step with no confirmation.
+- Moving a role is a grant followed by a revoke. `DEFAULT_ADMIN_ROLE` has one holder and is handed over in two steps with a delay: the new admin has to accept.
 - The deploy scripts default every role to the deployer when its environment variable is unset. Verify role holders on-chain after deployment.
 
 ## Risks and mitigations
@@ -59,7 +59,7 @@ Access is by role on both contracts. See [Governance Roles](../governance/roles.
 
 A compromised upgrader or admin on the token can mint or move any balance. On the spender it can pull every holder's allowance, ignoring delegation limits.
 
-Mitigations: hold `DEFAULT_ADMIN_ROLE`, `UPGRADER_ROLE` and `MASTER_MINTER_ROLE` in a multisig, put upgrades behind a timelock, keep signer keys on separate hardware devices, and advise holders to approve the spender for a working amount only.
+Mitigations: hold `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` in a multisig, keep `UPGRADER_ROLE` on the timelock, set an executor limit on the spender, keep signer keys on separate hardware devices, and advise holders to approve the spender for a working amount only.
 
 ### Executor key compromise
 

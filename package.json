@@ -14,7 +14,9 @@
     "upgrade:base-sepolia": "hardhat run scripts/upgrade.ts --network baseSepolia",
     "deploy:local": "hardhat run scripts/deploy.ts",
     "deploy-spender:base-sepolia": "hardhat run scripts/deploy-spender.ts --network baseSepolia",
-    "deploy-spender:local": "hardhat run scripts/deploy-spender.ts"
+    "deploy-spender:local": "hardhat run scripts/deploy-spender.ts",
+    "deploy-timelock:base-sepolia": "hardhat run scripts/deploy-timelock.ts --network baseSepolia",
+    "deploy-timelock:local": "hardhat run scripts/deploy-timelock.ts"
   },
   "keywords": [
     "solidity",

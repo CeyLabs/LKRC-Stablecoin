@@ -10,6 +10,7 @@ export interface Deployment {
   deployer: string;
   roles?: Record<string, string>;
   initialSupply?: string;
+  adminDelay?: string;
   token?: string;
   deployedAt?: string;
   upgradedAt?: string;

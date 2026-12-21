@@ -66,10 +66,10 @@ describe("LKRCSpender", function () {
       const Spender = await ethers.getContractFactory("LKRCSpender");
       const a = signers.admin.address;
       for (const args of [
-        [ZERO, a, a, a],
-        [proxyAddress, ZERO, a, a],
-        [proxyAddress, a, ZERO, a],
-        [proxyAddress, a, a, ZERO],
+        [ZERO, a, a, a, 0n, 0n, 0n],
+        [proxyAddress, ZERO, a, a, 0n, 0n, 0n],
+        [proxyAddress, a, ZERO, a, 0n, 0n, 0n],
+        [proxyAddress, a, a, ZERO, 0n, 0n, 0n],
       ]) {
         await expect(upgradesApi.deployProxy(Spender, args, { kind: "uups" })).to.be.revertedWithCustomError(
           Spender,
@@ -81,7 +81,7 @@ describe("LKRCSpender", function () {
     it("cannot be initialized twice, and the implementation cannot be initialized at all", async function () {
       const { ethers, spender, upgradesApi, spenderAddress, proxyAddress, signers } = await spenderFixture();
       const a = signers.admin.address;
-      await expect(spender.initialize(proxyAddress, a, a, a)).to.be.revertedWithCustomError(
+      await expect(spender.initialize(proxyAddress, a, a, a, 0n, 0n, 0n)).to.be.revertedWithCustomError(
         spender,
         "InvalidInitialization",
       );
@@ -89,7 +89,10 @@ describe("LKRCSpender", function () {
         "LKRCSpender",
         await upgradesApi.erc1967.getImplementationAddress(spenderAddress),
       )) as unknown as LKRCSpender;
-      await expect(impl.initialize(proxyAddress, a, a, a)).to.be.revertedWithCustomError(impl, "InvalidInitialization");
+      await expect(impl.initialize(proxyAddress, a, a, a, 0n, 0n, 0n)).to.be.revertedWithCustomError(
+        impl,
+        "InvalidInitialization",
+      );
     });
   });
 

@@ -14,11 +14,13 @@
 //
 // The storage layout of the new implementation is always checked against the deployed one
 // first. If the signer holds UPGRADER_ROLE the proxy is upgraded in the same run. If it does
-// not (the upgrader is a multisig or timelock), the script only deploys the new implementation
-// and prints the call the upgrader has to make.
+// not, the script only deploys the new implementation and prints what has to be sent. When the
+// upgrader is the timelock (LKRC_TIMELOCK, or the one in deployments/<network>.timelock.json),
+// that is the `schedule` call for a proposer and the `execute` call for after the delay.
 import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
+import { readMinDelay } from "./settings.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -85,10 +87,34 @@ async function main() {
     implementation = (await upgradesApi.prepareUpgrade(proxy, factory, { kind: "uups" })) as string;
     console.log(`\nThe signer does not hold UPGRADER_ROLE, so the proxy was NOT upgraded.`);
     console.log(`New implementation deployed at ${implementation}`);
-    console.log("Have the upgrader (multisig or timelock) send this call to the proxy:");
-    console.log(`  to:   ${proxy}`);
-    console.log(`  data: ${token.interface.encodeFunctionData("upgradeToAndCall", [implementation, callData])}`);
-    console.log(`  i.e.  upgradeToAndCall(${implementation}, ${callData})`);
+    const upgradeData = token.interface.encodeFunctionData("upgradeToAndCall", [implementation, callData]);
+    const timelockAddress = process.env.LKRC_TIMELOCK || (await readDeployment(networkName, "timelock"))?.proxy;
+    const delay =
+      timelockAddress !== undefined && (await token.hasRole(await token.UPGRADER_ROLE(), timelockAddress))
+        ? await readMinDelay(ethers.provider, timelockAddress)
+        : undefined;
+    if (timelockAddress !== undefined && delay !== undefined) {
+      // The upgrader is the timelock: a proposer schedules the call, and after the delay an
+      // executor carries it out. The salt only tells two proposals of the same call apart.
+      const timelock = await ethers.getContractAt("LKRCTimelock", timelockAddress, signer);
+      const salt = ethers.id(`upgrade ${proxy} to ${implementation}`);
+      const operation = [proxy, 0n, upgradeData, ethers.ZeroHash, salt] as const;
+      console.log(`The upgrader is the timelock at ${timelockAddress}, with a delay of ${delay} seconds.`);
+      console.log("\n1. A proposer (the Safe) sends this to the timelock to schedule the upgrade:");
+      console.log(`  to:   ${timelockAddress}`);
+      console.log(`  data: ${timelock.interface.encodeFunctionData("schedule", [...operation, delay])}`);
+      console.log(`\n2. After ${delay} seconds, an executor sends this to the timelock to carry it out:`);
+      console.log(`  to:   ${timelockAddress}`);
+      console.log(`  data: ${timelock.interface.encodeFunctionData("execute", [...operation])}`);
+      console.log(`\nThe call the timelock makes on the proxy ${proxy}:`);
+      console.log(`  upgradeToAndCall(${implementation}, ${callData})`);
+      console.log(`To stop it before then, a proposer calls cancel(${await timelock.hashOperation(...operation)}).`);
+    } else {
+      console.log("Have the upgrader send this call to the proxy:");
+      console.log(`  to:   ${proxy}`);
+      console.log(`  data: ${upgradeData}`);
+      console.log(`  i.e.  upgradeToAndCall(${implementation}, ${callData})`);
+    }
   }
 
   if (!isEphemeral(networkName) && canUpgrade) {
