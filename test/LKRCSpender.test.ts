@@ -435,12 +435,12 @@ describe("LKRCSpender", function () {
         const { spender, signers, id } = await withDelegation();
         const ref = "0x" + "01".repeat(32);
         const s = spender.connect(signers.executor);
-        expect(await spender.isPaymentRefUsed(id, ref)).to.equal(false);
+        expect(await spender.isPaymentRefUsed(signers.alice.address, ref)).to.equal(false);
         await s.spend(id, signers.alice.address, signers.merchant.address, 1n, ref);
-        expect(await spender.isPaymentRefUsed(id, ref)).to.equal(true);
+        expect(await spender.isPaymentRefUsed(signers.alice.address, ref)).to.equal(true);
         await expect(s.spend(id, signers.alice.address, signers.merchant.address, 1n, ref))
           .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
-          .withArgs(id, ref);
+          .withArgs(signers.alice.address, ref);
       });
 
       it("allows the zero reference any number of times", async function () {
@@ -448,11 +448,11 @@ describe("LKRCSpender", function () {
         const s = spender.connect(signers.executor);
         await s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
         await s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
-        expect(await spender.isPaymentRefUsed(id, NO_REF)).to.equal(false);
+        expect(await spender.isPaymentRefUsed(signers.alice.address, NO_REF)).to.equal(false);
       });
 
-      it("scopes references to a delegation", async function () {
-        const { spender, signers, id } = await withDelegation();
+      it("rejects a reference the owner already paid on another delegation", async function () {
+        const { spender, token, signers, id } = await withDelegation();
         await spender
           .connect(signers.alice)
           .createDelegation(signers.executor.address, signers.merchant.address, 0n, 10n, 0n, 0n);
@@ -460,7 +460,23 @@ describe("LKRCSpender", function () {
         await spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, ref);
         await expect(
           spender.connect(signers.executor).spend(2n, signers.alice.address, signers.merchant.address, 1n, ref),
-        ).to.emit(spender, "Spent");
+        )
+          .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
+          .withArgs(signers.alice.address, ref);
+        expect(await token.balanceOf(signers.merchant.address)).to.equal(1n);
+      });
+
+      it("lets another owner use the same reference", async function () {
+        const { spender, spenderAddress, token, signers, id } = await withDelegation();
+        const ref = "0x" + "04".repeat(32);
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, ref);
+
+        await token.connect(signers.admin).approve(spenderAddress, 10n);
+        await spender
+          .connect(signers.admin)
+          .createDelegation(signers.executor.address, signers.merchant.address, 0n, 10n, 0n, 0n);
+        await spender.connect(signers.executor).spend(2n, signers.admin.address, signers.merchant.address, 1n, ref);
+        expect(await spender.isPaymentRefUsed(signers.admin.address, ref)).to.equal(true);
       });
 
       it("does not burn a reference on a spend that fails", async function () {
@@ -471,7 +487,7 @@ describe("LKRCSpender", function () {
             .connect(signers.executor)
             .spend(id, signers.alice.address, signers.merchant.address, units(201n), ref),
         ).to.be.revertedWithCustomError(spender, "PerSpendLimitExceeded");
-        expect(await spender.isPaymentRefUsed(id, ref)).to.equal(false);
+        expect(await spender.isPaymentRefUsed(signers.alice.address, ref)).to.equal(false);
       });
     });
 
@@ -495,6 +511,21 @@ describe("LKRCSpender", function () {
             .withArgs(account);
           await token.connect(signers.blacklister).removeFromBlacklist(account);
         }
+      });
+
+      it("fails when the executor is blacklisted, and works again once it is removed", async function () {
+        const { spender, token, signers, id } = await withDelegation();
+        await token.connect(signers.blacklister).addToBlacklist(signers.executor.address);
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        )
+          .to.be.revertedWithCustomError(spender, "CallerBlacklisted")
+          .withArgs(signers.executor.address);
+        expect(await token.balanceOf(signers.merchant.address)).to.equal(0n);
+
+        await token.connect(signers.blacklister).removeFromBlacklist(signers.executor.address);
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
+        expect(await token.balanceOf(signers.merchant.address)).to.equal(1n);
       });
     });
   });

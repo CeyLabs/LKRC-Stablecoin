@@ -109,7 +109,7 @@ The spender never holds tokens. Every payment is a single `transferFrom(holder, 
 
 1. The holder's token **allowance** to the spender proxy. This is the hard ceiling across all of the holder's delegations and signed payments together. Setting it to zero stops everything immediately.
 2. The **delegation's rules** (for `spend`) or the **holder's signature** (for `spendBySig`).
-3. The **token's own rules**: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. While the whitelist is on, the holder and the recipient must be on it. The spender contract does not need to be whitelisted, since the whitelist checks only the sender and the recipient.
+3. The **token's own rules**: nothing moves while the token is paused, or when the holder, the recipient or the spender contract is blacklisted. The spender also refuses a blacklisted caller itself (`CallerBlacklisted`), since the token only sees the spender contract as the caller. While the whitelist is on, the holder and the recipient must be on it. The spender contract does not need to be whitelisted, since the whitelist checks only the sender and the recipient.
 
 ### Two ways to pay
 
@@ -117,9 +117,9 @@ The spender never holds tokens. Every payment is a single `transferFrom(holder, 
 | --- | --- | --- |
 | Use for | Recurring or on-demand payments: subscriptions, bills, top-ups | One payment of a known amount to a known recipient |
 | Holder signs | Once, when the delegation is created | Every payment |
-| Who submits | The executor named in the delegation (or any `EXECUTOR_ROLE` holder) | Anyone (a relayer) |
+| Who submits | The executor named in the delegation (or any `EXECUTOR_ROLE` holder) | Anyone (a relayer), or only the submitter the holder named |
 | Limits | Per spend, per period, expiry, fixed payee | Exactly the amount and recipient signed |
-| Replay protection | Optional `paymentRef`, once per delegation | Signature nonce, plus an optional `paymentRef` once per holder |
+| Replay protection | Optional `paymentRef`, once per holder | Signature nonce, plus an optional `paymentRef` once per holder (shared with `spend`) |
 
 ### Flow with a delegation
 
@@ -152,10 +152,11 @@ Creating a delegation with `periodLimit == 0` or `maxPerSpend > periodLimit` rev
 | `owner` is the delegation's owner | `OwnerMismatch(id, expected, actual)` |
 | It is not revoked | `DelegationIsRevoked(id)` |
 | The caller is its executor (or holds `EXECUTOR_ROLE` when `executor` is unset) | `NotExecutor(id, caller)` |
+| The caller is not on the token's blacklist | `CallerBlacklisted(caller)` |
 | It has not expired | `DelegationExpired(id)` |
 | `to` is not zero and is the payee, if one is set | `ZeroAddress()`, `PayeeNotAllowed(id, to)` |
 | `amount` is above zero and within `maxPerSpend` | `ZeroAmount()`, `PerSpendLimitExceeded(id, amount, maxPerSpend)` |
-| A non-zero `paymentRef` was not used on this delegation before | `PaymentRefAlreadyUsed(id, paymentRef)` |
+| The holder has not paid this non-zero `paymentRef` before | `PaymentRefAlreadyUsed(owner, paymentRef)` |
 | `amount` fits in what is left of the current window | `PeriodLimitExceeded(id, amount, available)` |
 | The token transfer succeeds (allowance, balance, token rules) | The token's error, for example `ERC20InsufficientAllowance` or `AccountNotWhitelisted` |
 
@@ -163,7 +164,7 @@ A failed spend changes nothing: the payment reference stays unused and the windo
 
 **Naming the owner.** Ids are handed out in the order delegations are created, so which delegation gets an id depends on how transactions are ordered. An id predicted from `nextDelegationId()` or from a simulated call, or read from a block that is later reorganised, can end up naming another holder's delegation. `spend` therefore takes the `owner` the caller means to charge and reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the owner read back from `getDelegation(id)`, which would always match. Take ids from the `DelegationCreated` event of a final transaction.
 
-**Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be used only once per delegation, so a backend that retries a request cannot charge twice. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(id, paymentRef)` tells you whether one has been used.
+**Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be paid only once per holder, across all of the holder's delegations and `spendBySig`, so a backend that retries a request cannot charge twice, even on another delegation. Another holder may pay the same reference. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(owner, paymentRef)` tells you whether a holder has paid one.
 
 **Before charging**, `spendable(id)` returns the most one `spend` could move right now: the smallest of what the per-spend and window limits leave, the holder's allowance to the spender and the holder's balance. It returns 0 for a revoked or expired delegation and while the spender is paused. It does not check the token's pause, blacklist or whitelist, so a spend can still fail on those.
 
@@ -176,14 +177,14 @@ The holder can do every step by signing EIP-712 messages instead of sending tran
 3. The executor calls `spend` as before.
 4. The holder signs a `RevokeDelegation` message and anyone calls `revokeDelegationBySig(id, owner, deadline, signature)`.
 
-For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, deadline, signature)`. It moves that one payment and nothing else. A non-zero `paymentRef` can be paid only once per holder through `spendBySig` (`SigPaymentRefAlreadyUsed(owner, paymentRef)` otherwise, and `isSigPaymentRefUsed(owner, paymentRef)` reads it). These references are kept apart from the delegations' references. The holder must still have approved the spender on the token.
+For a single payment the holder needs no delegation at all: they sign a `Spend` message for exactly that recipient and amount, and anyone calls `spendBySig(owner, to, amount, paymentRef, submitter, deadline, signature)`. It moves that one payment and nothing else. `submitter` is optional and part of what the holder signs: with the zero address anyone may submit the signature, and with any other address only that account may (`NotSubmitter(submitter, caller)` otherwise). Name a submitter when a contract takes the payment as one step of its own call, so nobody can submit the signature on its own first and make that call revert. A non-zero `paymentRef` can be paid only once per holder (`PaymentRefAlreadyUsed(owner, paymentRef)` otherwise, and `isPaymentRefUsed(owner, paymentRef)` reads it). The record is shared with `spend`, so a reference paid on a delegation cannot be paid again by signature, or the other way round. The submitter must not be on the token's blacklist (`CallerBlacklisted(caller)`). The holder must still have approved the spender on the token.
 
 The signed types, under the domain name `LKRCSpender`, version `1`, the chain id and the spender proxy address (`DOMAIN_SEPARATOR()` returns it):
 
 ```text
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
-Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)
 ```
 
 `CREATE_DELEGATION_TYPEHASH`, `REVOKE_DELEGATION_TYPEHASH` and `SPEND_TYPEHASH` are public constants with the hashes of these strings.
@@ -261,7 +262,7 @@ Functions:
 | `revokeDelegation(id)` | Holder | Revokes for good |
 | `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
 | `spend(id, owner, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
-| `spendBySig(owner, to, amount, paymentRef, deadline, signature)` | Anyone | Pays one payment the holder signed |
+| `spendBySig(owner, to, amount, paymentRef, submitter, deadline, signature)` | Anyone, or only `submitter` when the holder named one | Pays one payment the holder signed |
 | `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
 | `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
 
@@ -273,8 +274,7 @@ Views:
 | `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. The last two window fields are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
 | `spendable(id)` | Most one `spend` could move now (see above) |
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
-| `isPaymentRefUsed(id, paymentRef)` | Whether a reference was used on a delegation |
-| `isSigPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference through `spendBySig` |
+| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
 | `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
 | `nonces(owner)` | The holder's next signature nonce |
 | `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
@@ -291,7 +291,7 @@ Events:
 
 Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
 
-Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `OwnerMismatch(id, expected, actual)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(id, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)` and `SigPaymentRefAlreadyUsed(owner, paymentRef)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
+Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `OwnerMismatch(id, expected, actual)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(owner, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)`, `CallerBlacklisted(caller)` and `NotSubmitter(submitter, caller)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
 
 ### Deploying the spender
 

@@ -107,7 +107,8 @@ LKRC                               LKRCSpender
 - [ ] `spend` reverts unless the caller is the delegation's executor, or holds `EXECUTOR_ROLE` when the executor is unset.
 - [ ] Payee, expiry, per-spend limit and period limit are each enforced at their boundary values.
 - [ ] The window rolls forward by whole periods, and a window is never overspent.
-- [ ] A non-zero payment reference works once per delegation, and a failed spend leaves it unused.
+- [ ] A non-zero payment reference works once per holder across `spend` and `spendBySig`, and a failed spend leaves it unused.
+- [ ] `spend` and `spendBySig` refuse a caller that is on the token's blacklist.
 - [ ] State is updated before the token is called, and the spender never holds tokens.
 - [ ] The holder's allowance to the spender bounds all delegations and signed payments together.
 
@@ -117,6 +118,7 @@ LKRC                               LKRCSpender
 - [ ] The three type hashes are distinct, so a signature for one action cannot be used for another.
 - [ ] A signature cannot be replayed, on this chain or another, or against the implementation address.
 - [ ] `spendBySig` moves exactly the signed amount to the signed recipient, and a non-zero payment reference works once per holder.
+- [ ] A `Spend` signature that names a submitter can be submitted only by that account, and one that names the zero address by anyone.
 
 ## Known limits
 

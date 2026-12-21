@@ -204,9 +204,9 @@ Moves `amount` of the delegation owner's tokens to `to`. The caller must be the 
 
 `owner` is the holder the caller means to charge. The call reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the one read back from `getDelegation(id)`.
 
-A non-zero `paymentRef` works once per delegation. Pass `bytes32(0)` to skip that check.
+A non-zero `paymentRef` works once per holder, across all of the holder's delegations and `spendBySig`. Pass `bytes32(0)` to skip that check.
 
-Checks run in this order: not paused, delegation exists, owner matches, not revoked, caller is the executor, not expired, `to` is allowed, `amount` is above zero and within `maxPerSpend`, the reference is unused, the amount fits the current window, and finally the token transfer.
+Checks run in this order: not paused, delegation exists, owner matches, not revoked, caller is the executor, caller is not on the token's blacklist, not expired, `to` is allowed, `amount` is above zero and within `maxPerSpend`, the reference is unused, the amount fits the current window, and finally the token transfer.
 
 ### Actions by signature
 
@@ -216,14 +216,14 @@ The holder signs an EIP-712 message under the spender's domain (name `LKRCSpende
 | --- | --- |
 | `createDelegationBySig(DelegationRequest request, uint256 deadline, bytes signature) → uint256 id` | Creates the delegation in `request`. `request` holds `owner`, `executor`, `payee`, `maxPerSpend`, `periodLimit`, `period` and `validUntil`. |
 | `revokeDelegationBySig(uint256 id, address owner, uint256 deadline, bytes signature)` | Revokes delegation `id`. Works while paused. |
-| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. A non-zero `paymentRef` works once per holder. |
+| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, address submitter, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. `submitter` is optional: the zero address lets anyone submit, any other address lets only that account submit (`NotSubmitter` otherwise). A non-zero `paymentRef` works once per holder, counting `spend` as well. Reverts with `CallerBlacklisted` when the submitter is on the token's blacklist. |
 
 Type strings:
 
 ```
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
-Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)
 ```
 
 ### Views
@@ -234,8 +234,7 @@ Spend(address owner,address to,uint256 amount,bytes32 paymentRef,uint256 nonce,u
 | `getDelegation(id)` | The stored delegation. `spentInPeriod` and `periodStart` are as of the last spend. |
 | `spendable(id)` | Most one `spend` could move now: the smallest of what the limits leave, the holder's allowance and the holder's balance. `0` when revoked, expired or paused. Does not check the token's own pause, blacklist or whitelist. |
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
-| `isPaymentRefUsed(id, paymentRef)` | Whether a reference was used on a delegation |
-| `isSigPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference through `spendBySig` |
+| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
 | `nextDelegationId()` | The id the next delegation will get |
 | `nonces(owner)` | The holder's next signature nonce |
 | `DOMAIN_SEPARATOR()` | The EIP-712 domain separator |
