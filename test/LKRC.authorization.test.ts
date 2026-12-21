@@ -19,6 +19,11 @@ const CANCEL = {
   ],
 };
 
+// The token also has overloads that take the signature as bytes, so these name the `v`, `r`, `s` ones.
+const TRANSFER_VRS = "transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)";
+const RECEIVE_VRS = "receiveWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)";
+const CANCEL_VRS = "cancelAuthorization(address,bytes32,uint8,bytes32,bytes32)";
+
 describe("LKRC EIP-3009 authorizations", function () {
   async function latest() {
     const { networkHelpers } = await connectionPromise;
@@ -96,7 +101,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { auth, args } = await signAuth(alice, bob.address, units(10n));
 
       expect(await token.authorizationState(alice.address, auth.nonce)).to.equal(false);
-      await expect(token.connect(relayer).transferWithAuthorization(...args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args))
         .to.emit(token, "AuthorizationUsed")
         .withArgs(alice.address, auth.nonce)
         .and.to.emit(token, "Transfer")
@@ -105,7 +110,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       expect(await token.balanceOf(alice.address)).to.equal(units(990n));
       expect(await token.authorizationState(alice.address, auth.nonce)).to.equal(true);
 
-      await expect(token.connect(relayer).transferWithAuthorization(...args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args))
         .to.be.revertedWithCustomError(token, "AuthorizationAlreadyUsed")
         .withArgs(alice.address, auth.nonce);
     });
@@ -116,8 +121,8 @@ describe("LKRC EIP-3009 authorizations", function () {
       const first = await signAuth(alice, bob.address, 1n);
       const second = await signAuth(alice, bob.address, 2n);
 
-      await token.connect(relayer).transferWithAuthorization(...second.args);
-      await token.connect(relayer).transferWithAuthorization(...first.args);
+      await token.connect(relayer)[TRANSFER_VRS](...second.args);
+      await token.connect(relayer)[TRANSFER_VRS](...first.args);
       expect(await token.balanceOf(bob.address)).to.equal(3n);
     });
 
@@ -128,16 +133,16 @@ describe("LKRC EIP-3009 authorizations", function () {
       const now = await latest();
 
       const early = await signAuth(alice, bob.address, 1n, { validAfter: now + 100n, validBefore: now + 1000n });
-      await expect(token.connect(relayer).transferWithAuthorization(...early.args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...early.args))
         .to.be.revertedWithCustomError(token, "AuthorizationNotYetValid")
         .withArgs(now + 100n);
 
       await networkHelpers.time.setNextBlockTimestamp(now + 101n);
-      await token.connect(relayer).transferWithAuthorization(...early.args);
+      await token.connect(relayer)[TRANSFER_VRS](...early.args);
 
       const late = await signAuth(alice, bob.address, 1n, { validBefore: now + 200n });
       await networkHelpers.time.setNextBlockTimestamp(now + 200n);
-      await expect(token.connect(relayer).transferWithAuthorization(...late.args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...late.args))
         .to.be.revertedWithCustomError(token, "AuthorizationExpired")
         .withArgs(now + 200n);
     });
@@ -147,7 +152,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { alice, bob } = signers;
 
       const forged = await signAuth(bob, bob.address, 1n, { from: alice.address });
-      await expect(token.connect(relayer).transferWithAuthorization(...forged.args)).to.be.revertedWithCustomError(
+      await expect(token.connect(relayer)[TRANSFER_VRS](...forged.args)).to.be.revertedWithCustomError(
         token,
         "InvalidAuthorizationSignature",
       );
@@ -155,13 +160,13 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { args } = await signAuth(alice, bob.address, 1n);
       const changed = [...args] as unknown as typeof args;
       (changed as unknown as unknown[])[2] = 2n;
-      await expect(token.connect(relayer).transferWithAuthorization(...changed)).to.be.revertedWithCustomError(
+      await expect(token.connect(relayer)[TRANSFER_VRS](...changed)).to.be.revertedWithCustomError(
         token,
         "InvalidAuthorizationSignature",
       );
 
       const receive = await signAuth(alice, bob.address, 1n, { kind: "receive" });
-      await expect(token.connect(relayer).transferWithAuthorization(...receive.args)).to.be.revertedWithCustomError(
+      await expect(token.connect(relayer)[TRANSFER_VRS](...receive.args)).to.be.revertedWithCustomError(
         token,
         "InvalidAuthorizationSignature",
       );
@@ -171,7 +176,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { token, signers, relayer, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { args } = await signAuth(alice, bob.address, units(1_001n));
-      await expect(token.connect(relayer).transferWithAuthorization(...args)).to.be.revertedWithCustomError(
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args)).to.be.revertedWithCustomError(
         token,
         "ERC20InsufficientBalance",
       );
@@ -186,7 +191,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       await token.connect(alice).transfer(walletAddress, units(5n));
 
       const { args } = await signAuth(alice, bob.address, units(5n), { from: walletAddress });
-      await token.connect(relayer).transferWithAuthorization(...args);
+      await token.connect(relayer)[TRANSFER_VRS](...args);
       expect(await token.balanceOf(walletAddress)).to.equal(0n);
       expect(await token.balanceOf(bob.address)).to.equal(units(5n));
     });
@@ -199,14 +204,11 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { auth, args } = await signAuth(alice, bob.address, 1n);
 
       await token.connect(pauser).pause();
-      await expect(token.connect(relayer).transferWithAuthorization(...args)).to.be.revertedWithCustomError(
-        token,
-        "EnforcedPause",
-      );
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args)).to.be.revertedWithCustomError(token, "EnforcedPause");
       expect(await token.authorizationState(alice.address, auth.nonce)).to.equal(false);
 
       await token.connect(pauser).unpause();
-      await token.connect(relayer).transferWithAuthorization(...args);
+      await token.connect(relayer)[TRANSFER_VRS](...args);
     });
 
     it("the blacklist covers the holder, the recipient and the submitter", async function () {
@@ -216,7 +218,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       for (const listed of [alice, bob, relayer]) {
         const { args } = await signAuth(alice, bob.address, 1n);
         await token.connect(blacklister).addToBlacklist(listed.address);
-        await expect(token.connect(relayer).transferWithAuthorization(...args))
+        await expect(token.connect(relayer)[TRANSFER_VRS](...args))
           .to.be.revertedWithCustomError(token, "AccountBlacklisted")
           .withArgs(listed.address);
         await token.connect(blacklister).removeFromBlacklist(listed.address);
@@ -228,12 +230,12 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { admin, alice, outsider } = signers;
       const { args } = await signAuth(alice, outsider.address, 1n);
 
-      await expect(token.connect(relayer).transferWithAuthorization(...args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args))
         .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
         .withArgs(outsider.address);
 
       await token.connect(admin).setWhitelistEnabled(false);
-      await token.connect(relayer).transferWithAuthorization(...args);
+      await token.connect(relayer)[TRANSFER_VRS](...args);
       expect(await token.balanceOf(outsider.address)).to.equal(1n);
     });
   });
@@ -244,16 +246,16 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, units(3n), { kind: "receive" });
 
-      await expect(token.connect(relayer).receiveWithAuthorization(...args))
+      await expect(token.connect(relayer)[RECEIVE_VRS](...args))
         .to.be.revertedWithCustomError(token, "CallerNotPayee")
         .withArgs(relayer.address, bob.address);
 
-      await expect(token.connect(bob).receiveWithAuthorization(...args))
+      await expect(token.connect(bob)[RECEIVE_VRS](...args))
         .to.emit(token, "AuthorizationUsed")
         .withArgs(alice.address, auth.nonce);
       expect(await token.balanceOf(bob.address)).to.equal(units(3n));
 
-      await expect(token.connect(bob).receiveWithAuthorization(...args)).to.be.revertedWithCustomError(
+      await expect(token.connect(bob)[RECEIVE_VRS](...args)).to.be.revertedWithCustomError(
         token,
         "AuthorizationAlreadyUsed",
       );
@@ -263,7 +265,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { token, signers, signAuth } = await authFixture();
       const { alice, bob } = signers;
       const { args } = await signAuth(alice, bob.address, 1n);
-      await expect(token.connect(bob).receiveWithAuthorization(...args)).to.be.revertedWithCustomError(
+      await expect(token.connect(bob)[RECEIVE_VRS](...args)).to.be.revertedWithCustomError(
         token,
         "InvalidAuthorizationSignature",
       );
@@ -276,12 +278,12 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, 1n);
 
-      await expect(token.connect(relayer).cancelAuthorization(...(await signCancel(alice, auth.nonce))))
+      await expect(token.connect(relayer)[CANCEL_VRS](...(await signCancel(alice, auth.nonce))))
         .to.emit(token, "AuthorizationCanceled")
         .withArgs(alice.address, auth.nonce);
       expect(await token.authorizationState(alice.address, auth.nonce)).to.equal(true);
 
-      await expect(token.connect(relayer).transferWithAuthorization(...args))
+      await expect(token.connect(relayer)[TRANSFER_VRS](...args))
         .to.be.revertedWithCustomError(token, "AuthorizationAlreadyUsed")
         .withArgs(alice.address, auth.nonce);
     });
@@ -290,10 +292,10 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { token, signers, relayer, signAuth, signCancel } = await authFixture();
       const { alice, bob } = signers;
       const { auth, args } = await signAuth(alice, bob.address, 1n);
-      await token.connect(relayer).transferWithAuthorization(...args);
+      await token.connect(relayer)[TRANSFER_VRS](...args);
 
       await expect(
-        token.connect(relayer).cancelAuthorization(...(await signCancel(alice, auth.nonce))),
+        token.connect(relayer)[CANCEL_VRS](...(await signCancel(alice, auth.nonce))),
       ).to.be.revertedWithCustomError(token, "AuthorizationAlreadyUsed");
     });
 
@@ -302,7 +304,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const { alice, bob } = signers;
       const nonce = ethers.hexlify(ethers.randomBytes(32));
       await expect(
-        token.connect(relayer).cancelAuthorization(...(await signCancel(bob, nonce, alice.address))),
+        token.connect(relayer)[CANCEL_VRS](...(await signCancel(bob, nonce, alice.address))),
       ).to.be.revertedWithCustomError(token, "InvalidAuthorizationSignature");
     });
 
@@ -312,7 +314,7 @@ describe("LKRC EIP-3009 authorizations", function () {
       const nonce = ethers.hexlify(ethers.randomBytes(32));
 
       await token.connect(pauser).pause();
-      await token.connect(relayer).cancelAuthorization(...(await signCancel(alice, nonce)));
+      await token.connect(relayer)[CANCEL_VRS](...(await signCancel(alice, nonce)));
       expect(await token.authorizationState(alice.address, nonce)).to.equal(true);
     });
   });

@@ -64,6 +64,8 @@ Each minter may only mint up to an allowance set by `MASTER_MINTER_ROLE`, the sa
 
 `permit(owner, spender, value, deadline, v, r, s)` lets a holder approve a spender by signing a message that anyone may submit, so the holder's wallet needs no gas to approve. `nonces(owner)` and `DOMAIN_SEPARATOR()` are the standard ones; the domain is the token's name, version `1`, the chain and the proxy address. Like `approve`, a permit is refused when the owner or the spender is blacklisted. The transfer that uses it still goes through every rule above.
 
+`permit(owner, spender, value, deadline, signature)` is the same with the signature as `bytes` of any length, so smart accounts can use it too. An account without code signs with ECDSA (65 bytes: `r`, `s`, `v`), and an account with code, such as a Safe or a passkey wallet, is asked through ERC-1271. It signs the same message and uses the same nonce as the `v, r, s` version, and reverts with `InvalidPermitSignature(owner)` when the signature is not accepted. `PERMIT_TYPEHASH` is public.
+
 ### Transfer authorizations (EIP-3009)
 
 [EIP-3009](https://eips.ethereum.org/EIPS/eip-3009) is the gasless payment standard USDC uses (and which Coinbase's x402 builds on). The holder signs one specific transfer and someone else submits it and pays the gas:
@@ -72,8 +74,13 @@ Each minter may only mint up to an allowance set by `MASTER_MINTER_ROLE`, the sa
 - `receiveWithAuthorization(...)` takes the same arguments but only `to` may submit it, reverting with `CallerNotPayee(caller, payee)` otherwise. Use it when a contract pulls the payment, so nobody can take the signature from the mempool and submit it first without the contract's own logic running.
 - `cancelAuthorization(authorizer, nonce, v, r, s)` withdraws an unused authorization. It works while paused.
 - `authorizationState(authorizer, nonce)` is true once a nonce has been used or cancelled.
+- Each of the three also exists with `bytes signature` in place of `v, r, s`, as in USDC v2.2: `transferWithAuthorization(from, to, value, validAfter, validBefore, nonce, signature)`, `receiveWithAuthorization(..., signature)` and `cancelAuthorization(authorizer, nonce, signature)`. They sign the same messages and share the same nonces.
 
-`nonce` is any 32 random bytes the holder picks, not a counter, so several authorizations can be outstanding at once and used in any order. Each works once, only while `validAfter < block.timestamp < validBefore`. Each use emits `AuthorizationUsed(authorizer, nonce)` and each cancel `AuthorizationCanceled(authorizer, nonce)`. Reverts: `AuthorizationNotYetValid(validAfter)`, `AuthorizationExpired(validBefore)`, `AuthorizationAlreadyUsed(authorizer, nonce)` and `InvalidAuthorizationSignature()`. Smart accounts can sign through ERC-1271. A transfer that fails a token rule leaves the nonce unused.
+`nonce` is any 32 random bytes the holder picks, not a counter, so several authorizations can be outstanding at once and used in any order. Each works once, only while `validAfter < block.timestamp < validBefore`. Each use emits `AuthorizationUsed(authorizer, nonce)` and each cancel `AuthorizationCanceled(authorizer, nonce)`. Reverts: `AuthorizationNotYetValid(validAfter)`, `AuthorizationExpired(validBefore)`, `AuthorizationAlreadyUsed(authorizer, nonce)` and `InvalidAuthorizationSignature()`. Smart accounts sign through ERC-1271: a 65 byte signature fits either form, and a longer one (a multi-owner Safe, a passkey wallet) needs the `bytes signature` form. A transfer that fails a token rule leaves the nonce unused.
+
+An EOA that has delegated to code under EIP-7702 counts as an account with code in every function that takes `bytes`, and in the `v, r, s` EIP-3009 functions: its signature is then checked by that code through ERC-1271, not against its own key. Only the `v, r, s` `permit` still checks the key directly.
+
+Both forms of a function have the same name, so a client has to pick one by its full signature, for example `token["permit(address,address,uint256,uint256,bytes)"](...)` in ethers.
 
 The messages are signed under the same EIP-712 domain as `permit`:
 
@@ -343,6 +350,7 @@ The tests in [`test/`](test) are split by area:
 - `LKRC.minterAllowance.test.ts`: `configureMinter`, `removeMinter`, and how mints use up each minter's allowance.
 - `LKRC.permit.test.ts`: EIP-2612 permits.
 - `LKRC.authorization.test.ts`: EIP-3009 transfers, receives and cancels, their time window and nonces, and how pause, blacklist and whitelist apply.
+- `LKRC.bytesSignatures.test.ts`: the `bytes signature` forms of `permit` and EIP-3009, with ordinary wallets and with smart accounts whose signatures are 65 and 130 bytes.
 - `LKRC.upgrade.test.ts`: `upgradeToAndCall` called directly.
 - `LKRC.invariant.test.ts`: seeded random operations checked against a model of the token.
 - `LKRCSpender.test.ts`: delegations, spend limits and windows, executors, payment references, pause, and how the token's pause and blacklist apply.
@@ -489,7 +497,7 @@ Things to plan for:
 - **Roles that act often or fast.** `MINTER_ROLE` and the spender's `EXECUTOR_ROLE` need a signer quorum for every mint or spend when held by a Safe. That is fine for minting, but the executor is normally the payments backend's own hot key (an EOA, or a Safe module that the backend controls), since it has to call `spend` without people signing. Give `PAUSER_ROLE` a Safe with a low threshold so an incident can be stopped quickly.
 - **Deploying and upgrading.** The scripts need a plain key to sign, so a throwaway key deploys and the Safes get the roles. See [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet) for the full steps, including upgrades through the upgrader Safe.
 - **Lock-out.** Do not revoke or renounce `DEFAULT_ADMIN_ROLE` from a Safe until another account holds it. With no admin, no role can be granted again, and only an upgrade can recover.
-- **A Safe that holds LKRC** (a treasury, or the admin if `LKRC_INITIAL_SUPPLY` is not 0) has to be whitelisted to move it. It can `approve` but not `permit`, which takes an ECDSA signature only. EIP-3009 authorizations take a 65-byte `v, r, s`, so a Safe can only use them as a 1-of-n Safe. The spender's `createDelegationBySig`, `revokeDelegationBySig` and `spendBySig` take ERC-1271 signatures of any length, so a multi-signer Safe can sign those, or simply call the spender directly.
+- **A Safe that holds LKRC** (a treasury, or the admin if `LKRC_INITIAL_SUPPLY` is not 0) has to be whitelisted to move it. It can `approve`, and it can sign a `permit` or an EIP-3009 authorization through the `bytes signature` forms, which take ERC-1271 signatures of any length. The `v, r, s` forms fit only an ECDSA signature (`permit`) or a 65 byte one (EIP-3009). The spender's `createDelegationBySig`, `revokeDelegationBySig` and `spendBySig` take ERC-1271 signatures of any length as well, so a multi-signer Safe can sign those, or simply call the spender directly.
 
 ## Deploying with Safe accounts (mainnet)
 

@@ -87,11 +87,11 @@ LKRC                               LKRCSpender
 ### Signatures
 
 - [ ] The EIP-712 domain is bound to the chain id and the proxy address.
-- [ ] `permit` uses a sequential nonce and accepts ECDSA signatures only.
+- [ ] `permit` uses a sequential nonce shared by both of its forms. The `v, r, s` form accepts ECDSA signatures only, and the `bytes signature` form also accepts ERC-1271 signatures.
 - [ ] EIP-3009 authorizations are valid only while `validAfter < block.timestamp < validBefore`, work once per nonce, and mark the nonce before the transfer.
 - [ ] `receiveWithAuthorization` can only be submitted by the payee.
 - [ ] `cancelAuthorization` works while paused.
-- [ ] EIP-3009 accepts ERC-1271 signatures of 65 bytes only, so wallets with longer signatures cannot use it.
+- [ ] The `bytes signature` forms of the EIP-3009 functions accept ERC-1271 signatures of any length, sign the same messages as the `v, r, s` forms and share their nonces.
 
 ## Spender behaviour
 

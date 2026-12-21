@@ -44,6 +44,10 @@ contract LKRC is
 
     // The EIP-712 type strings are long by nature.
     // solhint-disable gas-small-strings, max-line-length
+    /// @dev The EIP-2612 type, as in OpenZeppelin's ERC20Permit, where it is private.
+    bytes32 public constant PERMIT_TYPEHASH = keccak256(
+        "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)"
+    );
     bytes32 public constant TRANSFER_WITH_AUTHORIZATION_TYPEHASH = keccak256(
         "TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
     );
@@ -97,6 +101,7 @@ contract LKRC is
     error AuthorizationExpired(uint256 validBefore);
     error AuthorizationAlreadyUsed(address authorizer, bytes32 nonce);
     error InvalidAuthorizationSignature();
+    error InvalidPermitSignature(address owner);
     error CallerNotPayee(address caller, address payee);
 
     modifier notBlacklisted(address account) {
@@ -356,6 +361,26 @@ contract LKRC is
         super.permit(owner, spender, value, deadline, v, r, s);
     }
 
+    /// @notice Same as `permit`, with the signature as bytes of any length. An account without
+    /// code signs with ECDSA (65 bytes, `r`, `s`, `v`). An account with code, such as a Safe, a
+    /// passkey wallet or an EOA that delegates under EIP-7702, is asked through ERC-1271.
+    /// @dev Uses the same message and the same nonce as the `v`, `r`, `s` version.
+    function permit(
+        address owner,
+        address spender,
+        uint256 value,
+        uint256 deadline,
+        bytes calldata signature
+    ) external notBlacklisted(owner) notBlacklisted(spender) {
+        // solhint-disable-next-line not-rely-on-time
+        if (block.timestamp > deadline) revert ERC2612ExpiredSignature(deadline);
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(PERMIT_TYPEHASH, owner, spender, value, _useNonce(owner), deadline))
+        );
+        if (!SignatureChecker.isValidSignatureNow(owner, digest, signature)) revert InvalidPermitSignature(owner);
+        _approve(owner, spender, value);
+    }
+
     /// @notice Moves `value` from `from` to `to` on `from`'s signature. Anyone may submit it.
     /// Valid while `validAfter < block.timestamp < validBefore`, and only once per nonce.
     /// @dev The signature is `v`, `r`, `s` over the EIP-712 `TransferWithAuthorization` message.
@@ -379,6 +404,29 @@ contract LKRC is
             validBefore,
             nonce,
             abi.encodePacked(r, s, v)
+        );
+    }
+
+    /// @notice Same as `transferWithAuthorization`, with the signature as bytes of any length, so
+    /// that smart accounts whose ERC-1271 signatures are longer than 65 bytes can use it.
+    function transferWithAuthorization(
+        address from,
+        address to,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        bytes calldata signature
+    ) external {
+        _transferWithAuthorization(
+            TRANSFER_WITH_AUTHORIZATION_TYPEHASH,
+            from,
+            to,
+            value,
+            validAfter,
+            validBefore,
+            nonce,
+            signature
         );
     }
 
@@ -409,15 +457,38 @@ contract LKRC is
         );
     }
 
+    /// @notice Same as `receiveWithAuthorization`, with the signature as bytes of any length.
+    function receiveWithAuthorization(
+        address from,
+        address to,
+        uint256 value,
+        uint256 validAfter,
+        uint256 validBefore,
+        bytes32 nonce,
+        bytes calldata signature
+    ) external {
+        if (_msgSender() != to) revert CallerNotPayee(_msgSender(), to);
+        _transferWithAuthorization(
+            RECEIVE_WITH_AUTHORIZATION_TYPEHASH,
+            from,
+            to,
+            value,
+            validAfter,
+            validBefore,
+            nonce,
+            signature
+        );
+    }
+
     /// @notice Cancels an unused authorization on `authorizer`'s signature. Anyone may submit
     /// it, and it works while paused so a holder can always withdraw what they signed.
     function cancelAuthorization(address authorizer, bytes32 nonce, uint8 v, bytes32 r, bytes32 s) external {
-        LKRCStorage storage $ = _getLKRCStorage();
-        if ($.authorizationUsed[authorizer][nonce]) revert AuthorizationAlreadyUsed(authorizer, nonce);
-        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_AUTHORIZATION_TYPEHASH, authorizer, nonce)));
-        _checkAuthorizationSignature(authorizer, digest, abi.encodePacked(r, s, v));
-        $.authorizationUsed[authorizer][nonce] = true;
-        emit AuthorizationCanceled(authorizer, nonce);
+        _cancelAuthorization(authorizer, nonce, abi.encodePacked(r, s, v));
+    }
+
+    /// @notice Same as `cancelAuthorization`, with the signature as bytes of any length.
+    function cancelAuthorization(address authorizer, bytes32 nonce, bytes calldata signature) external {
+        _cancelAuthorization(authorizer, nonce, signature);
     }
 
     /// @notice Whether `authorizer`'s `nonce` has been used or cancelled.
@@ -503,6 +574,15 @@ contract LKRC is
         $.authorizationUsed[from][nonce] = true;
         emit AuthorizationUsed(from, nonce);
         _transfer(from, to, value);
+    }
+
+    function _cancelAuthorization(address authorizer, bytes32 nonce, bytes memory signature) private {
+        LKRCStorage storage $ = _getLKRCStorage();
+        if ($.authorizationUsed[authorizer][nonce]) revert AuthorizationAlreadyUsed(authorizer, nonce);
+        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_AUTHORIZATION_TYPEHASH, authorizer, nonce)));
+        _checkAuthorizationSignature(authorizer, digest, signature);
+        $.authorizationUsed[authorizer][nonce] = true;
+        emit AuthorizationCanceled(authorizer, nonce);
     }
 
     /// @dev Accepts an ECDSA signature from an EOA or an ERC-1271 signature from a contract.
