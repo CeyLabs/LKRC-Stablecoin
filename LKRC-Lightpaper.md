@@ -2,107 +2,132 @@
 
 ## Executive Summary
 
-LKRC is a Sri Lankan Rupee (LKR) backed stablecoin built on Ethereum, implementing a merchant-based custody model similar to Wrapped Bitcoin (wBTC). The token maintains 1:1 backing with LKR deposits held in a joint Sri Lankan bank account, with minting controlled through whitelisted merchants and verified through banking APIs.
+LKRC is a stablecoin backed by the Sri Lankan Rupee (LKR). It is an ERC-20 token on Base, an Ethereum layer 2 network. Each LKRC is meant to be backed 1:1 by LKR held in a Sri Lankan bank account. New tokens are issued only by approved minters, each within a limit set by a master minter, after the matching LKR deposit has been checked off chain. The issuance model is similar to Wrapped Bitcoin (wBTC) and USDC.
+
+The contracts are a proof of concept. They are fully tested but have not yet been audited, and they are deployed only on the Base Sepolia test network.
 
 ## Introduction
 
-LKRC bridges traditional Sri Lankan banking with blockchain technology by creating a decentralized stablecoin backed by real LKR deposits. Using a trusted merchant network and automated bank verification, LKRC enables seamless conversion between LKR and blockchain assets while maintaining full regulatory compliance.
+LKRC links Sri Lankan banking with public blockchains. It gives businesses and users a digital rupee that settles in seconds, can be paid without the payer holding ETH for gas, and carries the controls a regulated issuer needs: allowlisting, sanctions blocking, emergency pause and a full on-chain audit trail.
 
 ## Token Specifications
 
 - **Name**: LKRC Token
 - **Symbol**: LKRC
-- **Standard**: ERC20
-- **Backing**: 1:1 Sri Lankan Rupee (LKR)
+- **Standard**: ERC-20, with EIP-2612 (permit) and EIP-3009 (transfer with authorization)
 - **Decimals**: 18
-- **Blockchain**: Ethereum
+- **Backing**: 1:1 Sri Lankan Rupee (LKR)
+- **Network**: Base (Ethereum layer 2); currently on Base Sepolia testnet
+- **Contracts**: upgradeable (UUPS proxy), built on OpenZeppelin v5
 
-## Merchant Network Architecture
+## Issuance Model
 
-### Custody Model (Similar to wBTC)
-- **Joint Bank Account**: Centralized LKR reserves held in Sri Lankan bank
-- **Whitelisted Merchants**: Authorized entities that can deposit LKR and request mints
-- **Bank API Verification**: Automated verification of deposits through banking APIs
-- **Mint Authorization**: Only verified deposits trigger token minting
+### Custody (similar to wBTC)
+- **Bank reserves**: LKR reserves are held in a Sri Lankan bank account.
+- **Approved merchants**: KYC/AML-verified entities can deposit LKR and request new tokens.
+- **Off-chain verification**: each deposit is confirmed through the bank before tokens are minted.
+- **Capped minting on chain**: only accounts with the minter role can mint, and each minter can mint only up to the allowance the master minter gives it. This is the same model USDC uses.
 
 ### Merchant Workflow
-1. **Merchant Registration**: KYC/AML verification and whitelisting
-2. **LKR Deposit**: Merchant deposits LKR to joint bank account
-3. **API Verification**: Banking API confirms deposit details
-4. **Token Minting**: Smart contract mints equivalent LKRC tokens
-5. **Token Distribution**: Tokens sent to merchant's designated address
+1. **Onboarding**: the merchant passes KYC/AML and its wallet is added to the whitelist.
+2. **Deposit**: the merchant deposits LKR to the reserve account.
+3. **Verification**: the deposit is confirmed with the bank.
+4. **Minting**: a minter mints the matching amount of LKRC, using up that much of its allowance. Tokens can only be minted to a whitelisted wallet.
+5. **Redemption**: to redeem, tokens are returned to a minter and burned, and the LKR is paid out from the reserves.
 
-## Smart Contract Security
+## Smart Contract Design
 
-Built on OpenZeppelin's battle-tested contracts with enhanced features:
-- **Blacklisting**: Regulatory compliance for sanctions
-- **Pausable**: Emergency stop mechanism
-- **Reentrancy Protection**: Defense against attacks
-- **Owner Controls**: Centralized administration for compliance
+LKRC is made of three contracts, each behind its own proxy where upgradeable.
+
+### LKRC token
+- **Separate roles instead of one owner**: admin, master minter, minter, pauser, blacklister, whitelister and upgrader are distinct roles, so no single key controls everything. In production, each sensitive role is meant to be held by a multisig (such as a Safe).
+- **Minter allowances**: every mint uses up the minter's allowance; the master minter can raise, lower or remove it at any time.
+- **Whitelist**: transfers only go through when both the sender and the recipient are whitelisted. The admin can switch this rule off later, for example once the token is opened to wider use.
+- **Blacklist**: sanctioned or compromised addresses can be blocked from sending, receiving, approving or minting, and their balance can be burned (`destroyBlackFunds`).
+- **Emergency pause**: stops transfers and mints. Burns still work, so funds can be seized during an incident.
+- **Gasless approvals and payments**: holders can approve by signature (EIP-2612) and sign individual payments that someone else submits (EIP-3009, the standard USDC and Coinbase's x402 use). Smart-contract wallets such as Safes and passkey wallets can sign too (ERC-1271).
+- **Protection against address poisoning**: third parties cannot create zero-value transfers between other people's wallets.
+
+### LKRCSpender (delegated payments)
+- Lets a holder give a payments backend limited, revocable permission to charge their wallet, for subscriptions, bills and merchant top-ups.
+- Each delegation sets a per-payment cap, a cap per time window, an expiry and optionally a fixed payee. The holder can revoke it at any time, or stop everything by setting their token allowance to zero.
+- Also accepts one-off payments signed by the holder and submitted by a relayer, so the holder's wallet never needs ETH.
+- An executor limit caps how much the backend's keys can move in total per window, limiting the damage if one is stolen.
+- The spender never holds funds: every payment still goes through the token's pause, blacklist and whitelist rules.
+
+### LKRCTimelock (upgrade delay)
+- Holds the upgrade role on both the token and the spender. Not even the admin can grant that role.
+- Every upgrade must be scheduled publicly and wait at least 24 hours before it can be carried out, and it can be cancelled during that time.
+
+### Admin safeguards
+- The admin role is handed over in two steps with a delay: the new admin must accept it, so a mistyped address cannot take it.
+- On Base mainnet, the deployment scripts refuse to run unless the key roles are held by contracts (multisigs), the upgrader is a timelock of at least 24 hours, the admin handover delay is at least 24 hours and the spender has an executor limit.
 
 ## Key Features
 
 ### Reserve Management
-- **1:1 LKR Backing**: Every LKRC token backed by equivalent LKR in bank account
-- **Real-time Verification**: Banking API integration ensures accurate reserve tracking
-- **Transparent Reserves**: Regular attestations and public reserve reporting
-- **Redemption Process**: Merchants can burn tokens and withdraw LKR reserves
+- **1:1 LKR backing**: every LKRC is meant to be matched by LKR in the reserve account.
+- **Bank-confirmed issuance**: tokens are minted only after the deposit is confirmed.
+- **Transparent supply**: total supply and every mint and burn are public on chain.
+- **Reserve attestations** (planned): regular, independent reports comparing reserves with supply.
 
 ### Compliance & Security
-- **Address Blacklisting**: Individual and batch operations for sanctions compliance
-- **Fund Destruction**: Remove tokens from blacklisted addresses
-- **Emergency Pause**: Global halt mechanism for security incidents
-- **Audit Trail**: Complete event logging for regulatory reporting
+- **Whitelist and blacklist**, with batch operations for onboarding and sanctions updates.
+- **Fund destruction** for blacklisted addresses.
+- **Emergency pause** of transfers and mints.
+- **Audit trail**: every mint, burn, role change and list change emits an event for regulatory reporting.
 
-### Merchant Operations
-- **Whitelisted Access**: Only verified merchants can mint/burn tokens
-- **Automated Verification**: Bank API confirms deposits before minting
-- **Batch Processing**: Efficient operations for multiple transactions
-- **Multi-signature**: Enhanced security for merchant approvals
+### Payments
+- **Gasless payments** by signature, submitted by a relayer.
+- **Recurring and on-demand payments** through capped, revocable delegations.
 
 ## Use Cases
 
 ### Cross-Border Payments
-- **Remittances**: Fast, low-cost transfers to/from Sri Lanka
-- **International Trade**: Settlement in LKR-backed digital currency
-- **DeFi Integration**: Use LKRC as collateral in decentralized finance
+- **Remittances**: fast, low-cost transfers into Sri Lanka.
+- **International trade**: settlement in an LKR-backed digital currency.
 
 ### Local Economy
-- **Digital Payments**: Blockchain-based LKR transactions
-- **E-commerce**: Stable digital currency for online purchases
-- **Business Settlements**: Efficient B2B payments with transparency
+- **Digital payments and e-commerce**: a stable digital rupee for online purchases.
+- **Subscriptions and bills**: recurring payments through delegated spending.
+- **Business settlements**: efficient B2B payments with an on-chain record.
+
+### DeFi
+- **DeFi integration** (later phase): LKRC as collateral or liquidity, once the whitelist rules allow it.
 
 ## Risk Management
 
 ### Technical Risks
-- **Smart Contract Risk**: Audited OpenZeppelin-based implementation
-- **Oracle Risk**: Multiple verification sources for bank deposits
-- **Key Management**: Multi-signature controls for critical operations
+- **Smart contract risk**: built on OpenZeppelin's audited libraries and covered by an extensive test suite; an independent audit of LKRC's own contracts is planned before mainnet.
+- **Upgrade risk**: upgrades go through a 24-hour public timelock and can be cancelled.
+- **Key management**: sensitive roles held by multisigs; backend keys limited by the executor limit.
 
 ### Operational Risks
-- **Bank Risk**: Regulated Sri Lankan banking partner
-- **Merchant Risk**: KYC/AML verification and ongoing monitoring
-- **Regulatory Risk**: Compliance with Sri Lankan financial regulations
+- **Bank risk**: reserves held with a regulated Sri Lankan bank.
+- **Merchant risk**: KYC/AML verification and ongoing monitoring; each minter is capped by its allowance and can be removed or blacklisted.
+- **Regulatory risk**: designed for compliance with Sri Lankan financial regulations.
 
 ## Comparison with Similar Projects
 
-| Feature | LKRC | wBTC | USDT |
+| Feature | LKRC | wBTC | USDC |
 |---------|------|------|------|
-| Backing Asset | Sri Lankan Rupee | Bitcoin | US Dollar |
-| Custody Model | Merchant Network | Merchant Network | Centralized |
-| API Verification | Bank API | Bitcoin Network | Attestations |
-| Geographic Focus | Global | Global | Global |
-| Regulatory Compliance | Local + International | Limited | Global |
+| Backing asset | Sri Lankan Rupee | Bitcoin | US Dollar |
+| Issuance | Approved merchants, capped minters | Approved merchants | Issuer, capped minters |
+| Deposit verification | Bank confirmation | Bitcoin network | Bank reserves, attestations |
+| Transfer allowlist | Yes (can be switched off) | No | No |
+| Blacklist and pause | Yes | Pause only | Yes |
+| Gasless payments (EIP-3009) | Yes | No | Yes |
 
 ## Roadmap
 
 ### Phase 1: Foundation
-- Smart contract deployment and audit
-- Banking partnership establishment
-- Merchant onboarding system
+- Smart contracts built and tested (done)
+- Base Sepolia test deployment (done)
+- Independent security audit
+- Banking partnership and merchant onboarding system
 
 ### Phase 2: Operations
-- Launch with initial merchant partners
+- Base mainnet launch with initial merchant partners
 - Integration with Sri Lankan exchanges
 - Mobile app development
 
@@ -113,10 +138,8 @@ Built on OpenZeppelin's battle-tested contracts with enhanced features:
 
 ## Conclusion
 
-LKRC bridges Sri Lankan traditional banking with blockchain technology through a proven merchant custody model. By combining real LKR backing, automated bank verification, and robust smart contract security, LKRC enables efficient digital payments while maintaining full regulatory compliance.
-
-The project addresses the growing need for stable digital currencies in emerging markets, providing a foundation for both local economic growth and international connectivity through blockchain technology.
+LKRC combines real LKR reserves, bank-confirmed issuance and capped, role-based minting with modern payment features such as gasless and delegated payments. Its compliance controls, upgrade timelock and multisig governance are designed for a regulated issuer, providing a foundation for both local digital payments and cross-border use.
 
 ---
 
-**Disclaimer**: This lightpaper is for informational purposes only and does not constitute financial advice. LKRC involves smart contract risks and regulatory considerations that should be carefully evaluated before use.
+**Disclaimer**: This lightpaper is for informational purposes only and does not constitute financial advice. The LKRC contracts have not yet been independently audited. LKRC involves smart contract risks and regulatory considerations that should be carefully evaluated before use.
