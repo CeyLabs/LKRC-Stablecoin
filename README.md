@@ -349,6 +349,8 @@ Run `npm test -- --coverage` for a coverage report.
 
 ## Deploying to Base Sepolia
 
+This is the testnet flow, where one key in `.env` deploys and holds every role. For mainnet, where Safe wallets hold the roles, see [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet).
+
 | | |
 | --- | --- |
 | Network name in Hardhat | `baseSepolia` |
@@ -467,7 +469,7 @@ To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_
 
 ## Going to mainnet
 
-A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. Before using it:
+A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. The steps for deploying there with Safe wallets as the role holders are in [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet). Before using it:
 
 - Get the contracts audited.
 - Give every role its own account, on the spender as well as the token. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on a multisig behind a timelock.
@@ -481,10 +483,130 @@ Every role, on both contracts, can be held by a contract such as a [Safe](https:
 Things to plan for:
 
 - **Roles that act often or fast.** `MINTER_ROLE` and the spender's `EXECUTOR_ROLE` need a signer quorum for every mint or spend when held by a Safe. That is fine for minting, but the executor is normally the payments backend's own hot key (an EOA, or a Safe module that the backend controls), since it has to call `spend` without people signing. Give `PAUSER_ROLE` a Safe with a low threshold so an incident can be stopped quickly.
-- **Deployment scripts.** When the role holders are Safes, the deployer holds no role. Leave `LKRC_MINTER` empty (it needs the deployer to be the master minter) and have the master minter Safe call `configureMinter` afterwards. `deploy-spender.ts` prints the `grantRole` call for `LKRC_SPENDER_EXECUTOR` instead of sending it. Have each Safe use a role once on testnet before mainnet, to check the addresses.
-- **Upgrades.** When the signer is not the upgrader, `upgrade.ts` deploys and checks the new implementation, then prints the `upgradeToAndCall` target and data. Propose that in the upgrader Safe (Transaction Builder), behind a timelock if you use one.
+- **Deploying and upgrading.** The scripts need a plain key to sign, so a throwaway key deploys and the Safes get the roles. See [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet) for the full steps, including upgrades through the upgrader Safe.
 - **Lock-out.** Do not revoke or renounce `DEFAULT_ADMIN_ROLE` from a Safe until another account holds it. With no admin, no role can be granted again, and only an upgrade can recover.
 - **A Safe that holds LKRC** (a treasury, or the admin if `LKRC_INITIAL_SUPPLY` is not 0) has to be whitelisted to move it. It can `approve` but not `permit`, which takes an ECDSA signature only. EIP-3009 authorizations take a 65-byte `v, r, s`, so a Safe can only use them as a 1-of-n Safe. The spender's `createDelegationBySig`, `revokeDelegationBySig` and `spendBySig` take ERC-1271 signatures of any length, so a multi-signer Safe can sign those, or simply call the spender directly.
+
+## Deploying with Safe accounts (mainnet)
+
+On testnet one private key in `.env` deploys everything and holds every role. In production the roles go to [Safe](https://safe.global) wallets, and the private key does nothing except pay for the deployment.
+
+### How it works
+
+Deploying a contract and controlling it are two separate things:
+
+- **The deployer** is the account that sends the deployment transactions and pays the gas. The scripts sign with `DEPLOYER_PRIVATE_KEY`, so it has to be a plain wallet (an EOA). A Safe cannot run these scripts.
+- **The role holders** are the addresses passed to `initialize`. These are what control the token and the spender afterwards, and they can all be Safes.
+
+When every `LKRC_*` and `LKRC_SPENDER_*` role variable is set to a Safe, the deployer receives no role at all. Once the deployment is done, its key cannot mint, pause, upgrade or change anything, so it is safe to throw away. The proxy is created and `initialize` runs in the same transaction, and the implementation contracts cannot be initialized on their own, so nobody can take over the contracts between steps.
+
+### 1. Create the Safes
+
+In the [Safe app](https://app.safe.global), on Base, create one Safe per role, each with the signers and threshold that suit it:
+
+| Variable | Role | Suggested Safe |
+| --- | --- | --- |
+| `LKRC_ADMIN` | Token `DEFAULT_ADMIN_ROLE` | High threshold, for example 3 of 5 |
+| `LKRC_MASTER_MINTER` | `MASTER_MINTER_ROLE` | High threshold |
+| `LKRC_UPGRADER` | Token `UPGRADER_ROLE` | High threshold |
+| `LKRC_PAUSER` | Token `PAUSER_ROLE` | Low threshold, so it can act fast in an incident (for example 1 of 3) |
+| `LKRC_BLACKLISTER` | `BLACKLISTER_ROLE` | Compliance team |
+| `LKRC_WHITELISTER` | `WHITELISTER_ROLE` | Compliance or onboarding team |
+| `LKRC_SPENDER_ADMIN` | Spender `DEFAULT_ADMIN_ROLE` | High threshold (it can be the same Safe as `LKRC_ADMIN`) |
+| `LKRC_SPENDER_PAUSER` | Spender `PAUSER_ROLE` | Low threshold (it can be the same Safe as `LKRC_PAUSER`) |
+| `LKRC_SPENDER_UPGRADER` | Spender `UPGRADER_ROLE` | High threshold (it can be the same Safe as `LKRC_UPGRADER`) |
+
+`LKRC_SPENDER_EXECUTOR` is the exception. The executor calls `spend` automatically, so it should be the payments backend's own key, not a Safe that needs people to sign. Minters are added after the deployment (step 6).
+
+A Safe exists only on the chain it was created on. Check that each address shows as a Safe on [BaseScan](https://basescan.org) before using it, because a typo cannot be fixed later without the admin Safe.
+
+### 2. Prepare a throwaway deployer
+
+1. Create a new wallet just for the deployment. Do not reuse a key that holds anything else.
+2. Send it a little ETH on Base. Deploying the token and the spender costs well under 0.01 ETH at normal Base gas prices.
+3. Store its key in Hardhat's encrypted keystore rather than in `.env`:
+
+   ```bash
+   npx hardhat keystore set DEPLOYER_PRIVATE_KEY
+   npx hardhat keystore set BASE_RPC_URL
+   npx hardhat keystore set ETHERSCAN_API_KEY
+   ```
+
+   Hardhat asks for the keystore password when a script needs them. Leave `DEPLOYER_PRIVATE_KEY` empty in `.env`.
+
+### 3. Fill in `.env`
+
+```bash
+CHAIN_ID=8453
+
+LKRC_INITIAL_SUPPLY=0
+LKRC_ADMIN=0x...           # Safe
+LKRC_MASTER_MINTER=0x...   # Safe
+LKRC_PAUSER=0x...          # Safe
+LKRC_BLACKLISTER=0x...     # Safe
+LKRC_WHITELISTER=0x...     # Safe
+LKRC_UPGRADER=0x...        # Safe
+LKRC_MINTER=               # leave empty: only the master minter Safe can configure minters
+
+LKRC_SPENDER_ADMIN=0x...     # Safe
+LKRC_SPENDER_PAUSER=0x...    # Safe
+LKRC_SPENDER_UPGRADER=0x...  # Safe
+LKRC_SPENDER_EXECUTOR=0x...  # backend key
+```
+
+Every role variable must be set. An empty one gives that role to the deployer, which is what you want on testnet and not here. Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters.
+
+### 4. Dry run, then deploy
+
+```bash
+npx hardhat run scripts/deploy.ts                          # dry run on the in-memory network
+npx hardhat run scripts/deploy-spender.ts                  # dry run of the spender
+
+npx hardhat run scripts/deploy.ts --network base           # the token
+npx hardhat run scripts/deploy-spender.ts --network base   # the spender, pointed at the new token
+```
+
+Read the role table each script prints and check that every address is the Safe you meant before the transaction goes out. The scripts write `deployments/base.json` and `deployments/base.spender.json`, and the OpenZeppelin plugin writes `.openzeppelin/base.json`. Commit all three.
+
+Because the deployer is not the spender's admin, the spender script does not grant `EXECUTOR_ROLE` itself. It prints the `grantRole` call for the spender admin Safe to send instead (step 6).
+
+### 5. Verify and check
+
+```bash
+npx hardhat verify --network base <TOKEN_PROXY>
+npx hardhat verify --network base <SPENDER_PROXY>
+```
+
+Then, under "Read as Proxy" on BaseScan, check for both contracts that `hasRole(role, safe)` is true for each role and its Safe, and false for each role and the deployer. The role ids are the `..._ROLE` constants on the same page (`DEFAULT_ADMIN_ROLE` is `0x00...00`). Once that checks out, send the deployer's leftover ETH away and discard its key.
+
+### 6. Set up from the Safes
+
+Everything after the deployment is a Safe transaction. In the Safe app, open the Safe that holds the role, go to **Apps → Transaction Builder**, enter the proxy address (the ABI loads automatically once the proxy is verified), pick the function, fill in the arguments, then create, sign and execute the transaction. Several calls can go in one batch.
+
+| Safe | Contract | Call |
+| --- | --- | --- |
+| Master minter | Token | `configureMinter(minter, allowance)` for each minter. `allowance` is in wei: 1 LKRC is `1000000000000000000`. |
+| Whitelister | Token | `addToWhitelistBatch([...])` for the first holders, the minters' first recipients and any treasury |
+| Spender admin | Spender | `grantRole(EXECUTOR_ROLE, backendKey)`, as printed by the spender script |
+
+Then run the [smoke test](#6-smoke-test) against mainnet with small amounts.
+
+### Upgrading when the upgrader is a Safe
+
+The upgrade script is run with the same kind of throwaway deployer key. Since that key does not hold `UPGRADER_ROLE`, the script does not upgrade anything itself:
+
+```bash
+npx hardhat run scripts/upgrade.ts --network base
+# or for the spender:
+LKRC_UPGRADE_TARGET=spender npx hardhat run scripts/upgrade.ts --network base
+```
+
+1. The script checks the new implementation against the deployed one, deploys it, and prints a `to` (the proxy) and a `data` (the encoded `upgradeToAndCall`).
+2. Verify the new implementation with the command the script prints, so the Safe's signers can read the code they are approving.
+3. In the upgrader Safe, open Transaction Builder, turn on **Custom data**, and enter the printed `to`, a value of `0` and the printed `data`. Signers should check that the `data` names the implementation address they just verified. Then sign and execute.
+4. The script does not update `deployments/base.json` when it cannot upgrade, so after the Safe transaction goes through, set `implementation`, `contract` and `upgradedAt` in the record by hand. Commit it with the updated `.openzeppelin/base.json`.
+
+If the upgrader is a timelock owned by a Safe rather than a Safe itself, the Safe schedules the same `to` and `data` on the timelock, and anyone executes it once the delay has passed.
 
 ## Project layout
 
