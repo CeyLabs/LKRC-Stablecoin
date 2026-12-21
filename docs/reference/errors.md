@@ -8,7 +8,7 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 
 | Error | Cause | Resolution |
 | --- | --- | --- |
-| `EnforcedPause()` | The token is paused. Transfers, mints and burns are blocked. | Wait for `PAUSER_ROLE` to call `unpause()`. Check `paused()`. |
+| `EnforcedPause()` | The token is paused. Transfers and mints are blocked. Burns are not. | Wait for `PAUSER_ROLE` to call `unpause()`. Check `paused()`. |
 | `AccountBlacklisted(account)` | `account` is the sender, the recipient or the caller of a transfer, or a party to an approval or permit, and is blacklisted. | The named account cannot take part until `BLACKLISTER_ROLE` removes it. |
 | `AccountNotWhitelisted(account)` | The whitelist is on and `account` is the sender or recipient of a transfer, or the recipient of a mint, and is not whitelisted. Also raised by `removeFromWhitelist` for an account that is not listed. | Ask `WHITELISTER_ROLE` to whitelist the account. Check `isWhitelisted(account)` and `isWhitelistEnabled()`. |
 | `ERC20InsufficientBalance(sender, balance, needed)` | The sender holds less than the amount. | Check `balanceOf(sender)`. |

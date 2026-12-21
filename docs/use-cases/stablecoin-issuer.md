@@ -60,10 +60,10 @@ stateDiagram-v2
 
 ## Edge Cases & Appeals
 
-- **Emergency halt.** When reserves become uncertain or an exploit is suspected, the pauser calls `pause()` to block all transfers, mints and burns. Operations resume with `unpause()` once the cause is resolved.
+- **Emergency halt.** When reserves become uncertain or an exploit is suspected, the pauser calls `pause()` to block all transfers and mints. Burns, including `destroyBlackFunds`, still work. Operations resume with `unpause()` once the cause is resolved.
 - **Compromised minter.** The master minter calls `removeMinter(minter)`, which revokes the role and clears the allowance. Exposure is limited to the allowance the minter had left.
 - **Blacklist appeal.** A customer may appeal their blacklist status. Compliance reviews the documentation and, if satisfied, the blacklister calls `removeFromBlacklist(customer)`.
-- **Destroyed funds reconciliation.** If a regulator orders confiscation, the blacklister calls `destroyBlackFunds(account)` on the blacklisted account and records the burned amount in the financial ledger. This is blocked while the token is paused.
+- **Destroyed funds reconciliation.** If a regulator orders confiscation, the blacklister calls `destroyBlackFunds(account)` on the blacklisted account and records the burned amount in the financial ledger. This works while the token is paused.
 
 ```mermaid
 sequenceDiagram

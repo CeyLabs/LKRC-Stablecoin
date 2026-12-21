@@ -184,6 +184,7 @@ contract LKRC is
     }
 
     /// @notice Burns `amount` (in wei) from the caller's own balance. Does not restore allowance.
+    /// Works while paused.
     function burn(uint256 amount) external onlyRole(MINTER_ROLE) {
         _burn(_msgSender(), amount);
     }
@@ -268,7 +269,7 @@ contract LKRC is
         }
     }
 
-    /// @notice Burns the whole balance of a blacklisted account.
+    /// @notice Burns the whole balance of a blacklisted account. Works while paused.
     function destroyBlackFunds(address blackListedUser) external onlyRole(BLACKLISTER_ROLE) {
         if (!_getLKRCStorage().blacklisted[blackListedUser]) revert AccountNotBlacklisted(blackListedUser);
         uint256 dirtyFunds = balanceOf(blackListedUser);
@@ -511,16 +512,19 @@ contract LKRC is
     }
 
     /// @dev Single choke point for transfers, mints and burns.
-    /// - Everything is blocked while paused.
+    /// - Transfers and mints are blocked while paused.
     /// - Transfers need the sender, the recipient and the caller (the spender in `transferFrom`,
     ///   the submitter of an authorization) to be off the blacklist, and, while the whitelist is
     ///   on, the sender and the recipient to be on it.
     /// - Mints need the recipient to be off the blacklist. The whitelist is not checked here:
     ///   `mint` checks it for the recipient, and the initial supply minted in `initialize` goes
     ///   to the admin before any account can be whitelisted.
-    /// - Burns skip both lists so `destroyBlackFunds` can wipe a blacklisted balance.
-    function _update(address from, address to, uint256 value) internal virtual override whenNotPaused {
+    /// - Burns skip both lists and the pause, so `destroyBlackFunds` can wipe a blacklisted balance
+    ///   during an incident without unpausing every transfer first, and a minter can still burn
+    ///   its own balance. The only burns are `burn` and `destroyBlackFunds`.
+    function _update(address from, address to, uint256 value) internal virtual override {
         if (to != address(0)) {
+            _requireNotPaused();
             _checkNotBlacklisted(to);
             if (from != address(0)) {
                 _checkNotBlacklisted(from);

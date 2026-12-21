@@ -147,12 +147,13 @@ describe("LKRC", function () {
   });
 
   describe("pause", function () {
-    it("blocks transfers, mints and burns while paused and resumes after unpause", async function () {
+    it("blocks transfers and mints while paused, but not burns, and resumes after unpause", async function () {
       const { token, signers } = await fixture();
       const { alice, bob, minter, pauser, blacklister } = signers;
 
       await token.connect(alice).approve(bob.address, 100n);
       await token.connect(minter).mint(minter.address, 10n);
+      await token.connect(minter).mint(signers.carol.address, 7n);
       await token.connect(blacklister).addToBlacklist(signers.carol.address);
       await expect(token.connect(pauser).pause()).to.emit(token, "Paused").withArgs(pauser.address);
       expect(await token.paused()).to.equal(true);
@@ -166,11 +167,20 @@ describe("LKRC", function () {
         "EnforcedPause",
       );
       await expect(token.connect(minter).mint(bob.address, 1n)).to.be.revertedWithCustomError(token, "EnforcedPause");
-      await expect(token.connect(minter).burn(1n)).to.be.revertedWithCustomError(token, "EnforcedPause");
-      await expect(token.connect(blacklister).destroyBlackFunds(signers.carol.address)).to.be.revertedWithCustomError(
-        token,
-        "EnforcedPause",
-      );
+
+      // Burns go through, so funds can be seized during an incident without unpausing transfers.
+      const supply = await token.totalSupply();
+      const seized = await token.balanceOf(signers.carol.address);
+      expect(seized).to.be.greaterThan(0n);
+      await expect(token.connect(minter).burn(1n))
+        .to.emit(token, "Transfer")
+        .withArgs(minter.address, "0x0000000000000000000000000000000000000000", 1n);
+      await expect(token.connect(blacklister).destroyBlackFunds(signers.carol.address))
+        .to.emit(token, "DestroyedBlackFunds")
+        .withArgs(signers.carol.address, seized);
+      expect(await token.balanceOf(signers.carol.address)).to.equal(0n);
+      expect(await token.totalSupply()).to.equal(supply - 1n - seized);
+      expect(await token.paused()).to.equal(true);
 
       // Approvals and blacklist management stay available.
       await token.connect(alice).approve(bob.address, 5n);

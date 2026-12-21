@@ -13,7 +13,7 @@ LKRC and LKRCSpender use OpenZeppelin `AccessControl`. A role is held by one or 
 | `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`. Switch the transfer whitelist on and off. | `DEFAULT_ADMIN_ROLE` |
 | `MASTER_MINTER_ROLE` | Add and remove minters and set how much each may mint. | `DEFAULT_ADMIN_ROLE` |
 | `MINTER_ROLE` | Mint up to its allowance. Burn its own balance. | `MASTER_MINTER_ROLE` |
-| `PAUSER_ROLE` | Pause and unpause transfers, mints and burns. | `DEFAULT_ADMIN_ROLE` |
+| `PAUSER_ROLE` | Pause and unpause transfers and mints. Burns are not paused. | `DEFAULT_ADMIN_ROLE` |
 | `BLACKLISTER_ROLE` | Add and remove accounts from the blacklist. Destroy a blacklisted account's balance. | `DEFAULT_ADMIN_ROLE` |
 | `WHITELISTER_ROLE` | Add and remove accounts from the transfer whitelist. | `DEFAULT_ADMIN_ROLE` |
 | `UPGRADER_ROLE` | Replace the token's implementation. | `DEFAULT_ADMIN_ROLE` |
