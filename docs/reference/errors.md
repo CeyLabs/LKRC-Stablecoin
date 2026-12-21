@@ -83,7 +83,8 @@ A spend can also fail with a token error passed through from `transferFrom`, mos
 | Error | Cause | Resolution |
 | --- | --- | --- |
 | `SignatureExpired(deadline)` | Submitted after the deadline. | Sign again with a later deadline. |
-| `InvalidSignature(owner)` | The signature does not match: a changed field, the wrong nonce, the wrong chain or contract, or the wrong signer. Also raised when the signature was already used, since the nonce has moved on. | Sign again with the current `nonces(owner)` and the spender's domain. If the action already happened, treat it as done. |
+| `InvalidSignature(owner)` | The signature does not match: a changed field, the wrong nonce, the wrong chain or contract, or the wrong signer. Also raised when a `CreateDelegation` or `RevokeDelegation` signature was already used or voided with `invalidateNonce`, since the counter has moved on. | Sign again with the current `nonces(owner)` and the spender's domain. If the action already happened, treat it as done. |
+| `SpendNonceAlreadyUsed(owner, nonce)` | The signed payment under this nonce was already paid, or the holder cancelled it. Also raised by `cancelSpend` and `cancelSpendBySig` for such a nonce. | Check `SpendNonceUsed` and `SpendCanceled` events to see which. For a new payment the holder signs again with a fresh random nonce. |
 
 ## Errors shared by both contracts
 

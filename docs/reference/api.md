@@ -230,20 +230,24 @@ Checks run in this order: not paused, delegation exists, owner matches, not revo
 
 ### Actions by signature
 
-The holder signs an EIP-712 message under the spender's domain (name `LKRCSpender`, version `1`, the chain id, the spender proxy address) and anyone may submit it. Each message carries the holder's current `nonces(owner)` value and a `deadline`. All three message types share that one sequential nonce. Signatures may be ECDSA, or ERC-1271 signatures of any length.
+The holder signs an EIP-712 message under the spender's domain (name `LKRCSpender`, version `1`, the chain id, the spender proxy address) and anyone may submit it. `CreateDelegation` and `RevokeDelegation` carry the holder's current `nonces(owner)` value, a counter, and a `deadline`. `Spend` carries a `deadline` and any 32 bytes the holder picks as its nonce, used once per holder, so several signed payments can be outstanding and be paid in any order. `CancelSpend` names the nonce it withdraws and has no deadline. Signatures may be ECDSA, or ERC-1271 signatures of any length.
 
 | Function | Effect |
 | --- | --- |
 | `createDelegationBySig(DelegationRequest request, uint256 deadline, bytes signature) → uint256 id` | Creates the delegation in `request`. `request` holds `owner`, `executor`, `payee`, `maxPerSpend`, `periodLimit`, `period` and `validUntil`. |
 | `revokeDelegationBySig(uint256 id, address owner, uint256 deadline, bytes signature)` | Revokes delegation `id`. Works while paused. |
-| `spendBySig(address owner, address to, uint256 amount, bytes32 paymentRef, address submitter, uint256 deadline, bytes signature)` | Moves exactly `amount` from `owner` to `to`, once. No delegation is involved. `submitter` is optional: the zero address lets anyone submit, any other address lets only that account submit (`NotSubmitter` otherwise). A non-zero `paymentRef` works once per holder, counting `spend` as well. Reverts with `CallerBlacklisted` when the submitter is on the token's blacklist. |
+| `spendBySig(SpendRequest request, bytes signature)` | `request` holds `owner`, `to`, `amount`, `paymentRef`, `submitter`, `nonce` and `deadline`. Moves exactly `amount` from `owner` to `to`, once (`SpendNonceAlreadyUsed` when the nonce was paid or cancelled). No delegation is involved. `submitter` is optional: the zero address lets anyone submit, any other address lets only that account submit (`NotSubmitter` otherwise). A non-zero `paymentRef` works once per holder, counting `spend` as well. Reverts with `CallerBlacklisted` when the submitter is on the token's blacklist. |
+| `cancelSpend(bytes32 nonce)` | Called by the holder. Marks the caller's `nonce` as used, so the payment signed under it can no longer be paid. Works while paused. |
+| `cancelSpendBySig(address owner, bytes32 nonce, bytes signature)` | Same, from the holder's `CancelSpend` signature. Works while paused. |
+| `invalidateNonce()` | Called by the holder. Uses up the caller's current `nonces` value, which voids a `CreateDelegation` or `RevokeDelegation` message they signed and that was not submitted yet. Works while paused. |
 
 Type strings:
 
 ```
 CreateDelegation(address owner,address executor,address payee,uint256 maxPerSpend,uint256 periodLimit,uint64 period,uint64 validUntil,uint256 nonce,uint256 deadline)
 RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)
-Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)
+Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,bytes32 nonce,uint256 deadline)
+CancelSpend(address owner,bytes32 nonce)
 ```
 
 ### Views
@@ -256,7 +260,8 @@ Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitt
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
 | `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
 | `nextDelegationId()` | The id the next delegation will get |
-| `nonces(owner)` | The holder's next signature nonce |
+| `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
+| `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
 | `DOMAIN_SEPARATOR()` | The EIP-712 domain separator |
 
 ### Admin

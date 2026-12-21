@@ -35,8 +35,11 @@ interface ILKRCBlacklist {
 /// so their account never needs gas: `createDelegationBySig` and `revokeDelegationBySig`.
 /// Together with the token's `permit` a relayer can submit both the approval and the delegation.
 /// For a single payment the holder can skip the delegation and sign the payment itself
-/// (`spendBySig`). A signature names the holder's next nonce and a deadline, so it works once,
-/// and the domain binds it to this proxy on this chain. Smart accounts sign through ERC-1271.
+/// (`spendBySig`). Every signature carries a nonce and a deadline, so it works once, and the
+/// domain binds it to this proxy on this chain. Delegation messages use the holder's next nonce
+/// from a counter. A signed payment uses any 32 bytes the holder picks, so several payments can
+/// be outstanding and be paid in any order, and each can be withdrawn with `cancelSpend`.
+/// Smart accounts sign through ERC-1271.
 ///
 /// @dev Deployed behind an ERC1967 proxy and upgraded through UUPS, like the token, so holders'
 /// allowances (which point at the proxy) survive upgrades. All state lives in an ERC-7201 namespace.
@@ -66,8 +69,9 @@ contract LKRCSpender is
         "RevokeDelegation(address owner,uint256 id,uint256 nonce,uint256 deadline)"
     );
     bytes32 public constant SPEND_TYPEHASH = keccak256(
-        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,uint256 nonce,uint256 deadline)"
+        "Spend(address owner,address to,uint256 amount,bytes32 paymentRef,address submitter,bytes32 nonce,uint256 deadline)"
     );
+    bytes32 public constant CANCEL_SPEND_TYPEHASH = keccak256("CancelSpend(address owner,bytes32 nonce)");
     // solhint-enable gas-small-strings, max-line-length
 
     /// @notice The rules a holder sets for one delegation.
@@ -103,6 +107,8 @@ contract LKRCSpender is
         /// owner => paymentRef => already paid, through `spend` on any of the owner's delegations
         /// or through `spendBySig`.
         mapping(address owner => mapping(bytes32 paymentRef => bool)) usedPaymentRefs;
+        /// owner => nonce of a signed payment => already paid or cancelled.
+        mapping(address owner => mapping(bytes32 nonce => bool)) usedSpendNonces;
     }
 
     // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRCSpender")) - 1)) & ~bytes32(uint256(0xff))
@@ -134,6 +140,37 @@ contract LKRCSpender is
     /// @param paymentRef Caller supplied id, such as an invoice or order id. Zero if none was given.
     event SpentBySig(address indexed owner, address indexed to, address submitter, uint256 amount, bytes32 paymentRef);
 
+    /// @notice A signed payment's nonce was used up by `spendBySig`.
+    event SpendNonceUsed(address indexed owner, bytes32 indexed nonce);
+    /// @notice A signed payment was withdrawn before it was paid.
+    event SpendCanceled(address indexed owner, bytes32 indexed nonce);
+    /// @notice `owner` used up `nonce` of their delegation signatures without acting on it.
+    event NonceInvalidated(address indexed owner, uint256 nonce);
+
+    /// @notice What a holder signs for one payment through `spendBySig`.
+    /// @param owner The holder who pays and signs.
+    /// @param to The recipient.
+    /// @param amount Wei to move.
+    /// @param paymentRef Optional id of the payment (an invoice or order id, for example). A
+    /// non-zero paymentRef can be paid only once per owner, counting `spend` on the owner's
+    /// delegations as well, so a payment signed a second time by mistake cannot be paid twice.
+    /// @param submitter Optional. The only account that may submit the signature, or the zero
+    /// address to let anyone submit it. A contract that takes the payment as one step of its own
+    /// call should be named here, so that nobody can submit the signature on its own first and
+    /// make that call revert.
+    /// @param nonce Any 32 bytes the owner picks, unique among their signed payments. Random
+    /// bytes are the simple choice. It is not the sequential `nonces` counter.
+    /// @param deadline Unix time after which the signature is no longer accepted.
+    struct SpendRequest {
+        address owner;
+        address to;
+        uint256 amount;
+        bytes32 paymentRef;
+        address submitter;
+        bytes32 nonce;
+        uint256 deadline;
+    }
+
     /// @notice What a holder signs to create a delegation: the arguments of `createDelegation`
     /// and whose tokens it is over.
     struct DelegationRequest {
@@ -164,6 +201,7 @@ contract LKRCSpender is
     error InvalidSignature(address owner);
     error CallerBlacklisted(address caller);
     error NotSubmitter(address submitter, address caller);
+    error SpendNonceAlreadyUsed(address owner, bytes32 nonce);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -301,39 +339,50 @@ contract LKRCSpender is
         _revokeDelegation(id, owner);
     }
 
-    /// @notice Moves `amount` of `owner`'s tokens to `to` once, from a message `owner` signed for
-    /// exactly this payment. No delegation is involved: the signature is the permission. Anyone
-    /// may submit it, unless the owner named a `submitter`. The owner must have approved this contract on the token.
-    /// @param paymentRef Optional id of the payment (an invoice or order id, for example). It is
-    /// part of what the owner signs, and a non-zero paymentRef can be paid only once per owner,
-    /// counting `spend` on the owner's delegations as well,
-    /// so a payment signed a second time by mistake cannot be paid twice.
-    /// @param submitter Optional. The only account that may submit this signature, or the zero
-    /// address to let anyone submit it. It is part of what the owner signs. A contract that takes
-    /// the payment as one step of its own call should be named here, so that nobody can submit
-    /// the signature on its own first and make that call revert.
-    /// @param deadline Unix time after which the signature is no longer accepted.
-    function spendBySig(
-        address owner,
-        address to,
-        uint256 amount,
-        bytes32 paymentRef,
-        address submitter,
-        uint256 deadline,
-        bytes calldata signature
-    ) external whenNotPaused {
-        if (owner == address(0) || to == address(0)) revert ZeroAddress();
-        if (amount == 0) revert ZeroAmount();
-        _checkSubmitter(submitter, _msgSender());
-        bytes32 structHash = keccak256(
-            abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, submitter, _useNonce(owner), deadline)
-        );
-        _checkSignature(owner, structHash, deadline, signature);
+    /// @notice Moves `request.amount` of `request.owner`'s tokens to `request.to` once, from a
+    /// message the owner signed for exactly this payment. No delegation is involved: the signature
+    /// is the permission. Anyone may submit it, unless the owner named a submitter. The owner must
+    /// have approved this contract on the token.
+    /// @dev The nonce is any 32 bytes the owner picks, not a counter, as in the token's EIP-3009
+    /// authorizations. Several signed payments can therefore be outstanding at once and be paid in
+    /// any order, each only once. A payment that fails leaves its nonce unused.
+    /// @param request The payment, as its owner signed it.
+    /// @param signature The owner's signature over `request`.
+    function spendBySig(SpendRequest calldata request, bytes calldata signature) external whenNotPaused {
+        address owner = request.owner;
+        if (owner == address(0) || request.to == address(0)) revert ZeroAddress();
+        if (request.amount == 0) revert ZeroAmount();
+        _checkSubmitter(request.submitter, _msgSender());
+        _checkSignature(owner, _spendHash(request), request.deadline, signature);
 
-        _usePaymentRef(owner, paymentRef);
+        _useSpendNonce(owner, request.nonce);
+        _usePaymentRef(owner, request.paymentRef);
 
-        emit SpentBySig(owner, to, _msgSender(), amount, paymentRef);
-        _getStorage().token.safeTransferFrom(owner, to, amount);
+        emit SpentBySig(owner, request.to, _msgSender(), request.amount, request.paymentRef);
+        _getStorage().token.safeTransferFrom(owner, request.to, request.amount);
+    }
+
+    /// @notice Withdraws a payment the caller signed for `spendBySig` and that was not paid yet,
+    /// by marking its nonce as used. Works while paused.
+    function cancelSpend(bytes32 nonce) external {
+        _cancelSpend(_msgSender(), nonce);
+    }
+
+    /// @notice Same as `cancelSpend`, from a message `owner` signed. Anyone may submit it, so a
+    /// holder without gas can still withdraw a signed payment. Works while paused.
+    /// @param signature The owner's signature over the `CancelSpend` message for this nonce.
+    function cancelSpendBySig(address owner, bytes32 nonce, bytes calldata signature) external {
+        bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_SPEND_TYPEHASH, owner, nonce)));
+        if (!SignatureChecker.isValidSignatureNow(owner, digest, signature)) revert InvalidSignature(owner);
+        _cancelSpend(owner, nonce);
+    }
+
+    /// @notice Uses up the caller's current `nonces` value, so that a `CreateDelegation` or
+    /// `RevokeDelegation` message they signed and that was not submitted yet can no longer be
+    /// used. Works while paused. Signed payments are withdrawn with `cancelSpend`.
+    function invalidateNonce() external {
+        address owner = _msgSender();
+        emit NonceInvalidated(owner, _useNonce(owner));
     }
 
     // ------------------------------------------------------------------
@@ -414,6 +463,11 @@ contract LKRCSpender is
         return _getStorage().usedPaymentRefs[owner][paymentRef];
     }
 
+    /// @notice True when `owner`'s signed payment with this `nonce` was paid or cancelled.
+    function isSpendNonceUsed(address owner, bytes32 nonce) external view returns (bool) {
+        return _getStorage().usedSpendNonces[owner][nonce];
+    }
+
     /// @notice The EIP-712 domain separator signatures must be made for.
     // solhint-disable-next-line func-name-mixedcase
     function DOMAIN_SEPARATOR() external view returns (bytes32) {
@@ -483,6 +537,37 @@ contract LKRCSpender is
         if (!SignatureChecker.isValidSignatureNow(owner, _hashTypedDataV4(structHash), signature)) {
             revert InvalidSignature(owner);
         }
+    }
+
+    function _spendHash(SpendRequest calldata request) private pure returns (bytes32) {
+        return
+            keccak256(
+                abi.encode(
+                    SPEND_TYPEHASH,
+                    request.owner,
+                    request.to,
+                    request.amount,
+                    request.paymentRef,
+                    request.submitter,
+                    request.nonce,
+                    request.deadline
+                )
+            );
+    }
+
+    /// @dev Uses up a signed payment's nonce, and reverts when it was already paid or cancelled.
+    function _useSpendNonce(address owner, bytes32 nonce) private {
+        LKRCSpenderStorage storage $ = _getStorage();
+        if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
+        $.usedSpendNonces[owner][nonce] = true;
+        emit SpendNonceUsed(owner, nonce);
+    }
+
+    function _cancelSpend(address owner, bytes32 nonce) private {
+        LKRCSpenderStorage storage $ = _getStorage();
+        if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
+        $.usedSpendNonces[owner][nonce] = true;
+        emit SpendCanceled(owner, nonce);
     }
 
     /// @dev Records a non-zero `paymentRef` as paid by `owner`, and reverts when it already was.
