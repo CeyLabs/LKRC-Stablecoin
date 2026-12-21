@@ -1,40 +1,76 @@
-# Governance Stakeholder Roles
+# Governance Roles
 
-LKRC stablecoin governance depends on a coordinated set of stakeholders. Each role carries explicit permissions, decision thresholds, and communication responsibilities to ensure safe operation of the protocol.
+This page separates what the deployed contracts enforce from what is organisational process. Only the first is on-chain.
 
-## Stakeholder Overview
+## Roles the contracts enforce
 
-| Stakeholder | Core Responsibilities | Key Permissions | Decision Thresholds | Communication Channels |
-| --- | --- | --- | --- | --- |
-| Governance Council | Strategic oversight, policy setting, emergency actions | Upgrade governance parameters, ratify new partners, authorize emergency circuit-breakers | Supermajority (≥ 70%, implemented as 7-of-10 multisig) for upgrades or partner onboarding, simple majority for routine policy updates | Multi-sig forum, weekly governance sync, incident bridge (Signal/Matrix) |
-| Partner Banks | Fiat liquidity provisioning, customer KYC/AML | Mint/burn requests within assigned credit lines, propose liquidity adjustments | Dual approval with custodian for mint/burn above daily limit, unanimous consent of partner banks for shared risk pools | Secure partner portal, monthly treasury calls |
-| Custodians | Safekeeping of fiat reserves and token collateral | Freeze/unfreeze accounts under compliance flags, attest reserve balances | Joint approval with governance council for asset reallocations, 24h SLA for freeze requests | Custodian dashboard, incident hotline |
-| Auditors | Independent verification of reserves and controls | Schedule on-chain/off-chain audits, access read-only financial records | Majority vote to escalate discrepancies; quorum (≥ 3 auditors) required for publishing reports | Audit workspace (secure data room), quarterly audit briefings |
+LKRC and LKRCSpender use OpenZeppelin `AccessControl`. A role is held by one or more addresses, and the contracts check nothing about who is behind an address. Whether a role needs one signature or several depends entirely on whether its holder is a single key or a multisig.
 
-## RACI Matrix
+### LKRC token
 
-The following RACI matrix clarifies accountability for critical governance activities.
+| Role | Permissions | Granted and revoked by |
+| --- | --- | --- |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`. Switch the transfer whitelist on and off. | `DEFAULT_ADMIN_ROLE` |
+| `MASTER_MINTER_ROLE` | Add and remove minters and set how much each may mint. | `DEFAULT_ADMIN_ROLE` |
+| `MINTER_ROLE` | Mint up to its allowance. Burn its own balance. | `MASTER_MINTER_ROLE` |
+| `PAUSER_ROLE` | Pause and unpause transfers, mints and burns. | `DEFAULT_ADMIN_ROLE` |
+| `BLACKLISTER_ROLE` | Add and remove accounts from the blacklist. Destroy a blacklisted account's balance. | `DEFAULT_ADMIN_ROLE` |
+| `WHITELISTER_ROLE` | Add and remove accounts from the transfer whitelist. | `DEFAULT_ADMIN_ROLE` |
+| `UPGRADER_ROLE` | Replace the token's implementation. | `DEFAULT_ADMIN_ROLE` |
+
+### LKRCSpender
+
+| Role | Permissions | Granted and revoked by |
+| --- | --- | --- |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every other role. | `DEFAULT_ADMIN_ROLE` |
+| `EXECUTOR_ROLE` | Trigger spends on delegations that leave `executor` unset, within each delegation's rules. | `DEFAULT_ADMIN_ROLE` |
+| `PAUSER_ROLE` | Pause and unpause spending. | `DEFAULT_ADMIN_ROLE` |
+| `UPGRADER_ROLE` | Replace the spender's implementation. | `DEFAULT_ADMIN_ROLE` |
+
+### What the contracts do not enforce
+
+- **No approval thresholds.** There is no on-chain vote, quorum or supermajority. A threshold exists only when the role holder is a multisig configured with one.
+- **No delay.** Role changes and upgrades take effect in the transaction that makes them. A delay exists only when the holder is a timelock.
+- **No dual approval for mints.** A minter mints alone, up to the allowance its master minter set.
+- **No separation between admin and other roles.** `DEFAULT_ADMIN_ROLE` can grant itself any role it administers, including `UPGRADER_ROLE` and `MASTER_MINTER_ROLE`.
+
+### Recommended holders
+
+| Role | Holder |
+| --- | --- |
+| `DEFAULT_ADMIN_ROLE`, `UPGRADER_ROLE` (both contracts) | A multisig, with upgrades behind a timelock |
+| `MASTER_MINTER_ROLE` | A multisig |
+| `MINTER_ROLE` | One address per issuing partner, each with its own allowance |
+| `BLACKLISTER_ROLE`, `WHITELISTER_ROLE` | Compliance accounts |
+| `PAUSER_ROLE` | An account that can act within minutes, since a pause is easily undone |
+| `EXECUTOR_ROLE` | The payments backend's signer, held in a KMS, HSM or MPC service with its own limits |
+
+To move a role, grant it to the new address and then revoke it from the old one. Verify a new `DEFAULT_ADMIN_ROLE` holder can act before the old one renounces, because a mistake there cannot be undone.
+
+## Organisational stakeholders
+
+The parties below take part in running LKRC. Their responsibilities are carried out off-chain and through whichever role addresses they control. The contracts know nothing about them beyond those addresses.
+
+| Stakeholder | Responsibilities | On-chain role they would typically hold |
+| --- | --- | --- |
+| Governance Council | Policy, onboarding of partners, upgrades and emergency actions | Signers of the multisig holding `DEFAULT_ADMIN_ROLE`, `UPGRADER_ROLE` and `MASTER_MINTER_ROLE` |
+| Partner Banks | Fiat liquidity, customer KYC and AML, mint and burn within their credit line | `MINTER_ROLE`, with the credit line set as the minter allowance |
+| Custodians | Safekeeping of fiat reserves, reserve attestations, freeze requests | `BLACKLISTER_ROLE` or `PAUSER_ROLE`, or none if they act through the council |
+| Auditors | Independent verification of reserves and controls | None. They read public chain data and off-chain records. |
+
+### RACI
 
 | Activity | Governance Council | Partner Banks | Custodians | Auditors |
 | --- | --- | --- | --- | --- |
-| Set monetary policy parameters | **A** | C | C | I |
-| Onboard new partner bank | **A/R** | **R** | C | I |
-| Approve mint request > credit line | **A/R** | **R** | **C** | I |
-| Execute emergency freeze | **A/R** | I | **R** | C |
-| Publish quarterly reserve report | C | C | **R** | **A** |
-| Smart-contract upgrade | **A/R** | C | C | I |
+| Set minter allowances | **A/R** | C | C | I |
+| Onboard a partner bank | **A/R** | **R** | C | I |
+| Mint within an allowance | I | **A/R** | C | I |
+| Freeze an account | **A/R** | I | **R** | C |
+| Publish a reserve report | C | C | **R** | **A** |
+| Upgrade a contract | **A/R** | C | C | I |
 
 **Legend:** **R** = Responsible, **A** = Accountable, **C** = Consulted, **I** = Informed.
 
-## Communication Cadence
+## Planned, not implemented
 
-- **Governance Council:** weekly governance sync for parameter review, ad-hoc emergency bridge for incident response, quarterly town halls with community observers.
-- **Partner Banks:** monthly treasury operations call with council representatives, daily alerts from liquidity monitoring bots, ticketing system for mint/burn requests.
-- **Custodians:** bi-weekly custody reconciliation meeting with council compliance subcommittee, immediate incident hotline for security breaches.
-- **Auditors:** quarterly audit briefings, secure data room updates in real time, annual joint presentation of audit outcomes to broader stakeholders.
-
-## Decision Threshold Notes
-
-- Supermajority thresholds rely on a 7-of-10 (70%) governance multi-signature wallet implemented in the `GovernanceCouncil` smart contract.
-- Dual approvals for partner banks and custodians leverage the `MintingController` contract's requirement for both `PartnerBankSigner` and `CustodianSigner` signatures on high-value transactions.
-- Auditor escalation requires an on-chain vote recorded in the `AuditRegistry` contract before public release of discrepancies.
+Earlier versions of this page described a `GovernanceCouncil` contract with a 7-of-10 threshold, a `MintingController` requiring partner and custodian signatures for large mints, and an `AuditRegistry` for on-chain audit votes. None of these contracts exist in this repository. If they are built, they would hold the roles above in place of plain multisigs. Until then, treat any such control as process, and see [processes.md](processes.md) for the target workflows.

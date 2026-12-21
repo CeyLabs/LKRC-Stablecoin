@@ -2,7 +2,7 @@
 
 This document details operational workflows and the smart-contract controls that enforce them.
 
-> **⚠️ IMPLEMENTATION STATUS**: The governance processes described below represent the target architecture. Currently, only the core LKRC token contract is implemented with basic mint/burn/pause/blacklist functions. The following contracts are **not yet implemented**: PartnerRegistry, ReserveVault, GovernanceCouncil, MintingController, RiskModule, AuditRegistry, and TreasuryMonitor. Contract function references should be considered design specifications rather than production APIs.
+> **⚠️ IMPLEMENTATION STATUS**: The governance processes described below represent the target architecture. Currently only the LKRC token and LKRCSpender contracts are implemented, with the roles listed in [roles.md](roles.md). The following contracts are **not yet implemented**: PartnerRegistry, ReserveVault, GovernanceCouncil, MintingController, RiskModule, AuditRegistry, and TreasuryMonitor. Contract function references should be considered design specifications rather than production APIs.
 
 ## Partner Onboarding Workflow
 

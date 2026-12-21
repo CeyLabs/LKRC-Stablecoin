@@ -1,5 +1,7 @@
 # Stablecoin Issuer Journey
 
+> **Outdated.** This page describes an earlier, single-owner version of LKRC (`Ownable`, a constructor, revert strings). The token is now a role based UUPS proxy, and LKRCSpender is not covered here. Use the [README](../../README.md), [`contracts/LKRC.sol`](../../contracts/LKRC.sol) and [`contracts/LKRCSpender.sol`](../../contracts/LKRCSpender.sol) as the source of truth until this page is rewritten.
+
 This persona covers the day-to-day experience of the entity that governs reserves, initiates issuance, and enforces compliance controls for the LKRC stablecoin.
 
 ## Onboarding

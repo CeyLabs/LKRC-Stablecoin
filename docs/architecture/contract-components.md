@@ -1,5 +1,7 @@
 # Contract Components
 
+> **Outdated.** This page describes an earlier, single-owner version of LKRC (`Ownable`, a constructor, revert strings). The token is now a role based UUPS proxy, and LKRCSpender is not covered here. Use the [README](../../README.md), [`contracts/LKRC.sol`](../../contracts/LKRC.sol) and [`contracts/LKRCSpender.sol`](../../contracts/LKRCSpender.sol) as the source of truth until this page is rewritten.
+
 LKRC Stablecoin leverages OpenZeppelin libraries to combine ERC20 functionality with operational controls.
 
 ## Inheritance Overview

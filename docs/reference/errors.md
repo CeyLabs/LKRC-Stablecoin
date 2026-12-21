@@ -1,5 +1,7 @@
 # Error Reference and Troubleshooting
 
+> **Outdated.** This page describes an earlier, single-owner version of LKRC (`Ownable`, a constructor, revert strings). The token is now a role based UUPS proxy, and LKRCSpender is not covered here. Use the [README](../../README.md), [`contracts/LKRC.sol`](../../contracts/LKRC.sol) and [`contracts/LKRCSpender.sol`](../../contracts/LKRCSpender.sol) as the source of truth until this page is rewritten.
+
 Complete guide to understanding and resolving errors in LKRC stablecoin operations.
 
 ## Error Categories
