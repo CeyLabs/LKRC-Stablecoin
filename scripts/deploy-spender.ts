@@ -3,10 +3,13 @@
 //   npx hardhat run scripts/deploy-spender.ts --network baseSepolia
 //
 // The token defaults to the proxy in deployments/<network>.json. On the in-memory network a fresh
-// token is deployed first, so a dry run needs no setup. Every role defaults to the deployer.
+// token is deployed first, so a dry run needs no setup. Every role defaults to the deployer. On
+// Base mainnet (chain id 8453) the script refuses to run unless LKRC_SPENDER_ADMIN and
+// LKRC_SPENDER_UPGRADER are contracts (see roleGuard.ts).
 import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
+import { assertRolesAreContracts, GUARDED_SPENDER_ROLES } from "./roleGuard.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -53,6 +56,14 @@ async function main() {
     pauser: address("LKRC_SPENDER_PAUSER"),
     upgrader: address("LKRC_SPENDER_UPGRADER"),
   };
+  await assertRolesAreContracts({
+    chainId,
+    deployer: deployer.address,
+    roles,
+    guarded: GUARDED_SPENDER_ROLES,
+    envNames: { admin: "LKRC_SPENDER_ADMIN", upgrader: "LKRC_SPENDER_UPGRADER" },
+    getCode: (holder) => ethers.provider.getCode(holder),
+  });
   const executor = optionalAddress("LKRC_SPENDER_EXECUTOR");
 
   console.log(`Network:  ${networkName} (chain id ${chainId})`);
