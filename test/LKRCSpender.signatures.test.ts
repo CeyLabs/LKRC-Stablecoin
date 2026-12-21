@@ -427,6 +427,24 @@ describe("LKRCSpender delegations by signature", function () {
       await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
       expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
     });
+
+    it("refuses a blacklisted submitter without using up the signature", async function () {
+      const { spender, token, signSpend, units, signers } = await sigFixture();
+      const { alice, bob, merchant, blacklister } = signers;
+      const { deadline, signature } = await signSpend(alice, alice.address, merchant.address, units(30n));
+
+      await token.connect(blacklister).addToBlacklist(bob.address);
+      await expect(
+        spender.connect(bob).spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature),
+      )
+        .to.be.revertedWithCustomError(spender, "CallerBlacklisted")
+        .withArgs(bob.address);
+      expect(await spender.nonces(alice.address)).to.equal(0n);
+
+      // Someone else can still submit the same signature.
+      await spender.spendBySig(alice.address, merchant.address, units(30n), REF, deadline, signature);
+      expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
+    });
   });
 
   describe("with the token permit", function () {

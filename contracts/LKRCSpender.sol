@@ -11,6 +11,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 
+/// @notice The part of the LKRC token this contract reads besides ERC20: its blacklist.
+interface ILKRCBlacklist {
+    function isBlacklisted(address account) external view returns (bool);
+}
+
 /// @title LKRCSpender - delegated, rate limited spending of LKRC
 /// @notice Lets a token holder delegate spending of their LKRC to an executor (for example a
 /// payments backend), so that the executor can pull funds from the holder's wallet on demand,
@@ -158,6 +163,7 @@ contract LKRCSpender is
     error SignatureExpired(uint256 deadline);
     error InvalidSignature(address owner);
     error SigPaymentRefAlreadyUsed(address owner, bytes32 paymentRef);
+    error CallerBlacklisted(address caller);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -312,6 +318,7 @@ contract LKRCSpender is
     ) external whenNotPaused {
         if (owner == address(0) || to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
+        _checkCallerNotBlacklisted(_msgSender());
         bytes32 structHash = keccak256(
             abi.encode(SPEND_TYPEHASH, owner, to, amount, paymentRef, _useNonce(owner), deadline)
         );
@@ -347,6 +354,7 @@ contract LKRCSpender is
         if (d.owner != owner) revert OwnerMismatch(id, owner, d.owner);
         if (d.revoked) revert DelegationIsRevoked(id);
         if (!_isExecutor(d.executor, caller)) revert NotExecutor(id, caller);
+        _checkCallerNotBlacklisted(caller);
         // solhint-disable-next-line not-rely-on-time
         if (d.validUntil != 0 && block.timestamp > d.validUntil) revert DelegationExpired(id);
         if (to == address(0)) revert ZeroAddress();
@@ -479,6 +487,13 @@ contract LKRCSpender is
         if (!SignatureChecker.isValidSignatureNow(owner, _hashTypedDataV4(structHash), signature)) {
             revert InvalidSignature(owner);
         }
+    }
+
+    /// @dev The token's blacklist stops a listed account from calling `transferFrom` itself, but
+    /// here the token sees this contract as the caller. Without this check a listed executor or
+    /// relayer could keep moving holders' funds through the spender.
+    function _checkCallerNotBlacklisted(address caller) private view {
+        if (ILKRCBlacklist(address(_getStorage().token)).isBlacklisted(caller)) revert CallerBlacklisted(caller);
     }
 
     function _isExecutor(address executor, address account) private view returns (bool) {

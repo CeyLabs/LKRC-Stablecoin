@@ -496,6 +496,21 @@ describe("LKRCSpender", function () {
           await token.connect(signers.blacklister).removeFromBlacklist(account);
         }
       });
+
+      it("fails when the executor is blacklisted, and works again once it is removed", async function () {
+        const { spender, token, signers, id } = await withDelegation();
+        await token.connect(signers.blacklister).addToBlacklist(signers.executor.address);
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        )
+          .to.be.revertedWithCustomError(spender, "CallerBlacklisted")
+          .withArgs(signers.executor.address);
+        expect(await token.balanceOf(signers.merchant.address)).to.equal(0n);
+
+        await token.connect(signers.blacklister).removeFromBlacklist(signers.executor.address);
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
+        expect(await token.balanceOf(signers.merchant.address)).to.equal(1n);
+      });
     });
   });
 
