@@ -100,9 +100,9 @@ contract LKRCSpender is
         IERC20 token;
         uint256 nextDelegationId;
         mapping(uint256 id => Delegation) delegations;
-        mapping(uint256 id => mapping(bytes32 paymentRef => bool)) usedPaymentRefs;
-        /// owner => paymentRef => already paid by `spendBySig`.
-        mapping(address owner => mapping(bytes32 paymentRef => bool)) usedSigPaymentRefs;
+        /// owner => paymentRef => already paid, through `spend` on any of the owner's delegations
+        /// or through `spendBySig`.
+        mapping(address owner => mapping(bytes32 paymentRef => bool)) usedPaymentRefs;
     }
 
     // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRCSpender")) - 1)) & ~bytes32(uint256(0xff))
@@ -159,10 +159,9 @@ contract LKRCSpender is
     error PayeeNotAllowed(uint256 id, address to);
     error PerSpendLimitExceeded(uint256 id, uint256 amount, uint256 maxPerSpend);
     error PeriodLimitExceeded(uint256 id, uint256 amount, uint256 available);
-    error PaymentRefAlreadyUsed(uint256 id, bytes32 paymentRef);
+    error PaymentRefAlreadyUsed(address owner, bytes32 paymentRef);
     error SignatureExpired(uint256 deadline);
     error InvalidSignature(address owner);
-    error SigPaymentRefAlreadyUsed(address owner, bytes32 paymentRef);
     error CallerBlacklisted(address caller);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
@@ -305,7 +304,8 @@ contract LKRCSpender is
     /// exactly this payment. Anyone may submit it, and no delegation is involved: the signature
     /// is the permission. The owner must have approved this contract on the token.
     /// @param paymentRef Optional id of the payment (an invoice or order id, for example). It is
-    /// part of what the owner signs, and a non-zero paymentRef can be used only once per owner,
+    /// part of what the owner signs, and a non-zero paymentRef can be paid only once per owner,
+    /// counting `spend` on the owner's delegations as well,
     /// so a payment signed a second time by mistake cannot be paid twice.
     /// @param deadline Unix time after which the signature is no longer accepted.
     function spendBySig(
@@ -324,11 +324,7 @@ contract LKRCSpender is
         );
         _checkSignature(owner, structHash, deadline, signature);
 
-        if (paymentRef != bytes32(0)) {
-            LKRCSpenderStorage storage $ = _getStorage();
-            if ($.usedSigPaymentRefs[owner][paymentRef]) revert SigPaymentRefAlreadyUsed(owner, paymentRef);
-            $.usedSigPaymentRefs[owner][paymentRef] = true;
-        }
+        _usePaymentRef(owner, paymentRef);
 
         emit SpentBySig(owner, to, _msgSender(), amount, paymentRef);
         _getStorage().token.safeTransferFrom(owner, to, amount);
@@ -345,7 +341,8 @@ contract LKRCSpender is
     /// such a spend revert instead of charging the wrong holder. Pass the holder from the caller's
     /// own records, not the one read back from `getDelegation(id)`.
     /// @param paymentRef Optional id of the payment (an invoice or order id, for example). A non-zero
-    /// paymentRef can be used only once per delegation, so a retried request cannot charge twice.
+    /// paymentRef can be paid only once per owner, across all of the owner's delegations and
+    /// `spendBySig`, so a retried request cannot charge twice.
     function spend(uint256 id, address owner, address to, uint256 amount, bytes32 paymentRef) external whenNotPaused {
         LKRCSpenderStorage storage $ = _getStorage();
         Delegation storage d = _getExisting(id);
@@ -362,10 +359,7 @@ contract LKRCSpender is
         if (amount == 0) revert ZeroAmount();
         if (d.maxPerSpend != 0 && amount > d.maxPerSpend) revert PerSpendLimitExceeded(id, amount, d.maxPerSpend);
 
-        if (paymentRef != bytes32(0)) {
-            if ($.usedPaymentRefs[id][paymentRef]) revert PaymentRefAlreadyUsed(id, paymentRef);
-            $.usedPaymentRefs[id][paymentRef] = true;
-        }
+        _usePaymentRef(owner, paymentRef);
 
         _rollPeriod(d);
         uint256 available = d.periodLimit - d.spentInPeriod;
@@ -408,20 +402,16 @@ contract LKRCSpender is
         return _getExisting(id);
     }
 
-    /// @notice Whether `paymentRef` was already used on delegation `id`.
-    function isPaymentRefUsed(uint256 id, bytes32 paymentRef) external view returns (bool) {
-        return _getStorage().usedPaymentRefs[id][paymentRef];
+    /// @notice True when `owner` has already paid `paymentRef`, through `spend` on any of their
+    /// delegations or through `spendBySig`.
+    function isPaymentRefUsed(address owner, bytes32 paymentRef) external view returns (bool) {
+        return _getStorage().usedPaymentRefs[owner][paymentRef];
     }
 
     /// @notice The EIP-712 domain separator signatures must be made for.
     // solhint-disable-next-line func-name-mixedcase
     function DOMAIN_SEPARATOR() external view returns (bytes32) {
         return _domainSeparatorV4();
-    }
-
-    /// @notice True when `owner` has already paid `paymentRef` through `spendBySig`.
-    function isSigPaymentRefUsed(address owner, bytes32 paymentRef) external view returns (bool) {
-        return _getStorage().usedSigPaymentRefs[owner][paymentRef];
     }
 
     /// @notice Whether `account` may trigger spends on delegation `id`.
@@ -487,6 +477,15 @@ contract LKRCSpender is
         if (!SignatureChecker.isValidSignatureNow(owner, _hashTypedDataV4(structHash), signature)) {
             revert InvalidSignature(owner);
         }
+    }
+
+    /// @dev Records a non-zero `paymentRef` as paid by `owner`, and reverts when it already was.
+    /// One record per owner is shared by `spend` and `spendBySig`.
+    function _usePaymentRef(address owner, bytes32 paymentRef) private {
+        if (paymentRef == bytes32(0)) return;
+        LKRCSpenderStorage storage $ = _getStorage();
+        if ($.usedPaymentRefs[owner][paymentRef]) revert PaymentRefAlreadyUsed(owner, paymentRef);
+        $.usedPaymentRefs[owner][paymentRef] = true;
     }
 
     /// @dev The token's blacklist stops a listed account from calling `transferFrom` itself, but

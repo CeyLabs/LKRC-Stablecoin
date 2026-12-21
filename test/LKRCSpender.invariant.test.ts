@@ -29,7 +29,6 @@ interface Model {
   maxPerSpend: bigint;
   periodLimit: bigint;
   spentInPeriod: bigint;
-  usedRefs: Set<string>;
 }
 
 describe("LKRCSpender invariants", function () {
@@ -65,6 +64,8 @@ describe("LKRCSpender invariants", function () {
         [bob.address, units(300n)],
       ]);
       const delegations: Model[] = [];
+      /** Payment references are paid once per owner, across all of the owner's delegations. */
+      const usedRefs = new Map<string, Set<string>>();
       let paused = false;
       let now = BigInt(await networkHelpers.time.latest());
 
@@ -100,7 +101,6 @@ describe("LKRCSpender invariants", function () {
             maxPerSpend,
             periodLimit,
             spentInPeriod: 0n,
-            usedRefs: new Set(),
           };
           if (maxPerSpend > periodLimit) error = { from: "spender", name: "InvalidLimits" };
           send = () =>
@@ -133,7 +133,7 @@ describe("LKRCSpender invariants", function () {
           else if (amount === 0n) error = { from: "spender", name: "ZeroAmount" };
           else if (d.maxPerSpend !== 0n && amount > d.maxPerSpend)
             error = { from: "spender", name: "PerSpendLimitExceeded" };
-          else if (BigInt(ref) !== 0n && d.usedRefs.has(ref))
+          else if (BigInt(ref) !== 0n && usedRefs.get(d.owner)?.has(ref))
             error = { from: "spender", name: "PaymentRefAlreadyUsed" };
           else if (amount > d.periodLimit - windowSpent(d)) error = { from: "spender", name: "PeriodLimitExceeded" };
           else if (allowances.get(d.owner)! < amount) error = { from: "token", name: "ERC20InsufficientAllowance" };
@@ -148,7 +148,10 @@ describe("LKRCSpender invariants", function () {
               m.spentInPeriod = 0n;
             }
             m.spentInPeriod += amount;
-            if (BigInt(ref) !== 0n) m.usedRefs.add(ref);
+            if (BigInt(ref) !== 0n) {
+              if (!usedRefs.has(m.owner)) usedRefs.set(m.owner, new Set());
+              usedRefs.get(m.owner)!.add(ref);
+            }
             balances.set(m.owner, balances.get(m.owner)! - amount);
             balances.set(to, balances.get(to)! + amount);
             allowances.set(m.owner, allowances.get(m.owner)! - amount);

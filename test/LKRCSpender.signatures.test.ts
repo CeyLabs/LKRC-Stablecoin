@@ -345,13 +345,13 @@ describe("LKRCSpender delegations by signature", function () {
       const { alice, admin, merchant } = signers;
       const first = await signSpend(alice, alice.address, merchant.address, units(30n));
       await spender.spendBySig(alice.address, merchant.address, units(30n), REF, first.deadline, first.signature);
-      expect(await spender.isSigPaymentRefUsed(alice.address, REF)).to.equal(true);
+      expect(await spender.isPaymentRefUsed(alice.address, REF)).to.equal(true);
 
       const again = await signSpend(alice, alice.address, merchant.address, units(30n));
       await expect(
         spender.spendBySig(alice.address, merchant.address, units(30n), REF, again.deadline, again.signature),
       )
-        .to.be.revertedWithCustomError(spender, "SigPaymentRefAlreadyUsed")
+        .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
         .withArgs(alice.address, REF);
       expect(await token.balanceOf(merchant.address)).to.equal(units(30n));
 
@@ -364,7 +364,31 @@ describe("LKRCSpender delegations by signature", function () {
         const free = await signSpend(alice, alice.address, merchant.address, units(1n), { paymentRef: none });
         await spender.spendBySig(alice.address, merchant.address, units(1n), none, free.deadline, free.signature);
       }
-      expect(await spender.isSigPaymentRefUsed(alice.address, none)).to.equal(false);
+      expect(await spender.isPaymentRefUsed(alice.address, none)).to.equal(false);
+    });
+
+    it("shares payment references with spend, in both directions", async function () {
+      const { spender, token, signSpend, units, signers } = await sigFixture();
+      const { alice, executor, merchant } = signers;
+      const other = "0x" + "ab".repeat(32);
+      await spender.connect(alice).createDelegation(executor.address, merchant.address, 0n, units(100n), 0n, 0n);
+
+      // Paid by signature first: the delegation cannot pay it again.
+      const signed = await signSpend(alice, alice.address, merchant.address, units(30n));
+      await spender.spendBySig(alice.address, merchant.address, units(30n), REF, signed.deadline, signed.signature);
+      await expect(spender.connect(executor).spend(1n, alice.address, merchant.address, units(30n), REF))
+        .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
+        .withArgs(alice.address, REF);
+
+      // Paid on the delegation first: a signature cannot pay it again.
+      await spender.connect(executor).spend(1n, alice.address, merchant.address, units(10n), other);
+      const late = await signSpend(alice, alice.address, merchant.address, units(10n), { paymentRef: other });
+      await expect(
+        spender.spendBySig(alice.address, merchant.address, units(10n), other, late.deadline, late.signature),
+      )
+        .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
+        .withArgs(alice.address, other);
+      expect(await token.balanceOf(merchant.address)).to.equal(units(40n));
     });
 
     it("refuses another recipient, amount, reference or deadline, and someone else's signature", async function () {
@@ -491,7 +515,10 @@ describe("LKRCSpender delegations by signature", function () {
       expect(await token.balanceOf(holder.address)).to.equal(units(460n));
 
       // A single payment needs no delegation: the holder signs it and the relayer submits it.
-      const once = await f.signSpend(holder, holder.address, bob.address, units(60n));
+      // It is a second payment, so it carries its own reference.
+      const once = await f.signSpend(holder, holder.address, bob.address, units(60n), {
+        paymentRef: "0x" + "33".repeat(32),
+      });
       await spender
         .connect(executor)
         .spendBySig(holder.address, bob.address, units(60n), once.paymentRef, once.deadline, once.signature);

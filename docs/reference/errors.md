@@ -64,14 +64,14 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 | `EnforcedPause()` | The spender is paused. | Wait for `unpause()`. |
 | `OwnerMismatch(id, expected, actual)` | The `owner` passed to `spend` is not the owner of delegation `id`. | The id in your records points at another holder's delegation. Re-read the id from the `DelegationCreated` event for this holder. Do not retry with `actual`. |
 | `NotExecutor(id, caller)` | The caller is not the delegation's executor, or lacks `EXECUTOR_ROLE` when the executor is unset. | Call from the right account. Check `isExecutor(id, account)`. |
+| `CallerBlacklisted(caller)` | The caller of `spend` or `spendBySig` is on the token's blacklist. | The account cannot spend until `BLACKLISTER_ROLE` removes it. |
 | `DelegationExpired(id)` | The current time is past `validUntil`. | The holder creates a new delegation. |
 | `PayeeNotAllowed(id, to)` | The delegation names a payee and `to` is a different address. | Pay the named payee. |
 | `ZeroAddress()` | `to` or `owner` is the zero address. | Use valid addresses. |
 | `ZeroAmount()` | `amount` is zero. | Use an amount above zero. |
 | `PerSpendLimitExceeded(id, amount, maxPerSpend)` | `amount` is above the per-spend limit. | Split the payment or use a smaller amount. |
 | `PeriodLimitExceeded(id, amount, available)` | `amount` is more than the current window has left. | Spend up to `available`, or wait for the next window. Check `spendable(id)`. |
-| `PaymentRefAlreadyUsed(id, paymentRef)` | The reference was already used on this delegation. | The payment was already made. Do not retry with a new reference. |
-| `SigPaymentRefAlreadyUsed(owner, paymentRef)` | The holder already paid this reference through `spendBySig`. | The payment was already made. |
+| `PaymentRefAlreadyUsed(owner, paymentRef)` | The holder already paid this reference, through `spend` on any of their delegations or through `spendBySig`. | The payment was already made. Do not retry with a new reference. |
 
 A spend can also fail with a token error passed through from `transferFrom`, most often `ERC20InsufficientAllowance`, `ERC20InsufficientBalance`, `AccountNotWhitelisted`, `AccountBlacklisted` or the token's `EnforcedPause`.
 
