@@ -144,6 +144,24 @@ describe("LKRC minter allowances", function () {
       );
       expect(await token.minterAllowance(minter.address)).to.equal(units(100n));
     });
+
+    it("refuses a blacklisted minter, which keeps its role and allowance until removed", async function () {
+      const { token, signers } = await allowanceFixture();
+      const { minter, blacklister, alice } = signers;
+      const before = await token.totalSupply();
+
+      await token.connect(blacklister).addToBlacklist(minter.address);
+      await expect(token.connect(minter).mint(alice.address, 1n))
+        .to.be.revertedWithCustomError(token, "AccountBlacklisted")
+        .withArgs(minter.address);
+      expect(await token.totalSupply()).to.equal(before);
+      expect(await token.isMinter(minter.address)).to.equal(true);
+      expect(await token.minterAllowance(minter.address)).to.equal(units(100n));
+
+      await token.connect(blacklister).removeFromBlacklist(minter.address);
+      await token.connect(minter).mint(alice.address, 1n);
+      expect(await token.totalSupply()).to.equal(before + 1n);
+    });
   });
 
   describe("removing a minter", function () {

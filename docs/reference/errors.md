@@ -116,7 +116,7 @@ for (const account of [from, to]) {
 
 ### A mint fails
 
-Check, in order: the caller holds `MINTER_ROLE` (`isMinter`), its allowance covers the amount (`minterAllowance`), the recipient is whitelisted while the whitelist is on, the recipient is not blacklisted, and the token is not paused.
+Check, in order: the caller holds `MINTER_ROLE` (`isMinter`), the caller is not blacklisted, its allowance covers the amount (`minterAllowance`), the recipient is whitelisted while the whitelist is on, the recipient is not blacklisted, and the token is not paused.
 
 ### A spend fails
 

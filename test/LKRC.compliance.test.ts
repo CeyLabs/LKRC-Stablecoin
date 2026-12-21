@@ -226,15 +226,17 @@ describe("LKRC pause and blacklist", function () {
   // These pin down what the contract does today. They are design choices worth knowing about,
   // so a change in any of them should be deliberate.
   describe("current behaviour worth knowing", function () {
-    it("a blacklisted minter can still mint to others and burn its own balance", async function () {
+    it("a blacklisted minter cannot mint, but can still burn its own balance", async function () {
       const { token, signers } = await fixture();
       const { minter, bob, blacklister } = signers;
       await token.connect(minter).mint(minter.address, 10n);
       await token.connect(blacklister).addToBlacklist(minter.address);
 
-      await token.connect(minter).mint(bob.address, 5n);
+      await expect(token.connect(minter).mint(bob.address, 5n))
+        .to.be.revertedWithCustomError(token, "AccountBlacklisted")
+        .withArgs(minter.address);
       await token.connect(minter).burn(10n);
-      expect(await token.balanceOf(bob.address)).to.equal(5n);
+      expect(await token.balanceOf(bob.address)).to.equal(0n);
       expect(await token.balanceOf(minter.address)).to.equal(0n);
     });
 

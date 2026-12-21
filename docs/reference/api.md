@@ -40,7 +40,7 @@ Called once, in the transaction that deploys the proxy. Grants one role to each 
 
 `MINTER_ROLE`. Mints `amount` (in wei) to `to` and reduces the caller's minter allowance by `amount`.
 
-Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when the whitelist is on and `to` is not whitelisted (`AccountNotWhitelisted`), when `to` is blacklisted, or while paused.
+Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when the whitelist is on and `to` is not whitelisted (`AccountNotWhitelisted`), when `to` or the calling minter is blacklisted (`AccountBlacklisted`), or while paused. A blacklisted minter keeps its role and allowance, so it can mint again if it is removed from the blacklist. Use `removeMinter` to end it for good.
 
 #### `burn(uint256 amount)`
 

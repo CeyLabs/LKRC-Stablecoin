@@ -87,7 +87,14 @@ describe("LKRC invariants", function () {
           };
         } else if (roll < 70) {
           label = "mint";
-          error = paused ? "EnforcedPause" : listed.has(x.address) ? "AccountBlacklisted" : undefined;
+          // A blacklisted minter is refused first, before the pause and the recipient are looked at.
+          error = listed.has(minter.address)
+            ? "AccountBlacklisted"
+            : paused
+              ? "EnforcedPause"
+              : listed.has(x.address)
+                ? "AccountBlacklisted"
+                : undefined;
           send = () => token.connect(minter).mint(x.address, value);
           apply = () => move(null, x.address, value);
         } else if (roll < 78) {
