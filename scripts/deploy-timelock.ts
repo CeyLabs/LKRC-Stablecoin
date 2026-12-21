@@ -18,7 +18,7 @@
 import hre from "hardhat";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
 import { assertRolesAreContracts, BASE_MAINNET_CHAIN_ID, MIN_MAINNET_DELAY } from "./roleGuard.js";
-import { uintFromEnv } from "./settings.js";
+import { addressesFromEnv, uintFromEnv } from "./settings.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -38,19 +38,9 @@ async function main() {
     );
   }
 
-  const addresses = (name: string): string[] | undefined => {
-    const value = process.env[name]?.trim();
-    if (value === undefined || value === "") return undefined;
-    return value.split(",").map((part) => {
-      const address = part.trim();
-      if (!ethers.isAddress(address)) throw new Error(`${name} holds an invalid address: ${address}`);
-      return ethers.getAddress(address);
-    });
-  };
-
   const delay = uintFromEnv("LKRC_TIMELOCK_DELAY", MIN_MAINNET_DELAY);
-  const proposers = addresses("LKRC_TIMELOCK_PROPOSERS") ?? [deployer.address];
-  const executors = addresses("LKRC_TIMELOCK_EXECUTORS") ?? proposers;
+  const proposers = addressesFromEnv("LKRC_TIMELOCK_PROPOSERS") ?? [deployer.address];
+  const executors = addressesFromEnv("LKRC_TIMELOCK_EXECUTORS") ?? proposers;
 
   if (chainId === BASE_MAINNET_CHAIN_ID && delay < MIN_MAINNET_DELAY) {
     throw new Error(

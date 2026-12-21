@@ -189,7 +189,7 @@ contract LKRC is
         LKRCStorage storage $ = _getLKRCStorage();
         address minter = _msgSender();
         _checkNotBlacklisted(minter);
-        if (!$.whitelistDisabled && !$.whitelisted[to]) revert AccountNotWhitelisted(to);
+        _checkWhitelisted(to);
         uint256 mintable = $.minterAllowance[minter];
         if (amount > mintable) revert MinterAllowanceExceeded(minter, mintable, amount);
         unchecked {
@@ -572,7 +572,8 @@ contract LKRC is
                 _checkNotBlacklisted(from);
                 address caller = _msgSender();
                 _checkNotBlacklisted(caller);
-                _checkWhitelisted(from, to);
+                _checkWhitelisted(from);
+                _checkWhitelisted(to);
                 if (value == 0 && caller != from) revert ZeroValueTransferByThirdParty(caller, from);
             }
         }
@@ -644,12 +645,10 @@ contract LKRC is
         if (_getLKRCStorage().blacklisted[account]) revert AccountBlacklisted(account);
     }
 
-    /// @dev Reverts unless both `from` and `to` are whitelisted, while the whitelist is on.
-    function _checkWhitelisted(address from, address to) private view {
+    /// @dev Reverts unless `account` is whitelisted, while the whitelist is on.
+    function _checkWhitelisted(address account) private view {
         LKRCStorage storage $ = _getLKRCStorage();
-        if ($.whitelistDisabled) return;
-        if (!$.whitelisted[from]) revert AccountNotWhitelisted(from);
-        if (!$.whitelisted[to]) revert AccountNotWhitelisted(to);
+        if (!$.whitelistDisabled && !$.whitelisted[account]) revert AccountNotWhitelisted(account);
     }
 
     function _getLKRCStorage() private pure returns (LKRCStorage storage $) {

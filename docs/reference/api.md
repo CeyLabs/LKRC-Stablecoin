@@ -261,16 +261,17 @@ CancelSpend(address owner,bytes32 nonce)
 | Function | Returns |
 | --- | --- |
 | `token()` | The LKRC proxy the spender pulls from |
-| `getDelegation(id)` | The stored delegation. `spentInPeriod` and `periodStart` are as of the last spend. |
+| `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. `spentInPeriod` and `periodStart` are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
 | `spendable(id)` | Most one `spend` could move now: the smallest of what the limits leave, the holder's allowance and the holder's balance. `0` when revoked, expired or paused. Does not check the token's own pause, blacklist or whitelist. |
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
 | `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already used a reference, through `spend` or `spendBySig`. It does not say who was paid or how much. |
 | `isPaymentRefPaid(owner, paymentRef, to, amount)` | Whether the holder paid exactly `amount` to `to` under the reference. Use this to confirm an order. |
 | `executorLimit()` | `(limit, period, available)`: the cap on `EXECUTOR_ROLE` spending per window, the window in seconds, and what can still be spent now. `limit` 0 means no cap. |
-| `nextDelegationId()` | The id the next delegation will get |
+| `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
 | `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
 | `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
-| `DOMAIN_SEPARATOR()` | The EIP-712 domain separator |
+| `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
+| `paused()`, `hasRole(role, account)` | Pause state and roles |
 
 ### Admin
 
@@ -283,14 +284,18 @@ CancelSpend(address owner,bytes32 nonce)
 
 ### Events
 
-| Event | Indexed |
-| --- | --- |
-| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | `id`, `owner`, `executor` |
-| `DelegationRevoked(id, owner)` | `id`, `owner` |
-| `Spent(id, owner, to, executor, amount, paymentRef)` | `id`, `owner`, `to` |
-| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `owner`, `to` |
+| Event | When | Indexed |
+| --- | --- | --- |
+| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation was created, by transaction or signature | `id`, `owner`, `executor` |
+| `DelegationRevoked(id, owner)` | A delegation was revoked | `id`, `owner` |
+| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens | `id`, `owner`, `to` |
+| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens | `owner`, `to` |
+| `SpendNonceUsed(owner, nonce)` | `spendBySig` paid the payment signed under `nonce` | `owner`, `nonce` |
+| `SpendCanceled(owner, nonce)` | The holder withdrew the payment signed under `nonce` | `owner`, `nonce` |
+| `NonceInvalidated(owner, nonce)` | `invalidateNonce` used up the holder's counter value `nonce` | `owner` |
+| `ExecutorLimitUpdated(limit, period)` | The admin set the executor limit, also at initialization | None |
 
-Plus `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked` and `Upgraded`.
+Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded`, `Initialized` and the admin handover events. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
 
 ## Integration tips
 

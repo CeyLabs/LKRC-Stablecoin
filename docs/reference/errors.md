@@ -54,7 +54,7 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 
 | Error | Cause | Resolution |
 | --- | --- | --- |
-| `InvalidLimits()` | `periodLimit == 0` or `maxPerSpend > periodLimit`. | Fix the limits. |
+| `InvalidLimits()` | `periodLimit == 0` or `maxPerSpend > periodLimit` when creating a delegation, or `setExecutorLimit` with a limit and no period, or a period and no limit. | Fix the limits. |
 | `InvalidExpiry()` | `validUntil` is not zero and not in the future. | Use a future time, or `0` for no expiry. |
 | `DelegationNotFound(id)` | No delegation has this id. | Take ids from `DelegationCreated` events. |
 | `NotDelegationOwner(id, caller)` | Someone other than the owner tried to revoke. | Only the owner, or the owner's signature, can revoke. |

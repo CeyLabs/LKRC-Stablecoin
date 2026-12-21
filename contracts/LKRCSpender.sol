@@ -385,7 +385,7 @@ contract LKRCSpender is
         _checkSubmitter(request.submitter, _msgSender());
         _checkSignature(owner, _spendHash(request), request.deadline, signature);
 
-        _useSpendNonce(owner, request.nonce);
+        _useSpendNonce(owner, request.nonce, false);
         _usePaymentRef(owner, request.paymentRef, request.to, request.amount);
 
         emit SpentBySig(owner, request.to, _msgSender(), request.amount, request.paymentRef);
@@ -395,7 +395,7 @@ contract LKRCSpender is
     /// @notice Withdraws a payment the caller signed for `spendBySig` and that was not paid yet,
     /// by marking its nonce as used. Works while paused.
     function cancelSpend(bytes32 nonce) external {
-        _cancelSpend(_msgSender(), nonce);
+        _useSpendNonce(_msgSender(), nonce, true);
     }
 
     /// @notice Same as `cancelSpend`, from a message `owner` signed. Anyone may submit it, so a
@@ -404,7 +404,7 @@ contract LKRCSpender is
     function cancelSpendBySig(address owner, bytes32 nonce, bytes calldata signature) external {
         bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_SPEND_TYPEHASH, owner, nonce)));
         if (!SignatureChecker.isValidSignatureNow(owner, digest, signature)) revert InvalidSignature(owner);
-        _cancelSpend(owner, nonce);
+        _useSpendNonce(owner, nonce, true);
     }
 
     /// @notice Uses up the caller's current `nonces` value, so that a `CreateDelegation` or
@@ -627,18 +627,13 @@ contract LKRCSpender is
     }
 
     /// @dev Uses up a signed payment's nonce, and reverts when it was already paid or cancelled.
-    function _useSpendNonce(address owner, bytes32 nonce) private {
+    /// @param canceled Whether the owner is withdrawing the payment, rather than it being paid.
+    function _useSpendNonce(address owner, bytes32 nonce, bool canceled) private {
         LKRCSpenderStorage storage $ = _getStorage();
         if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
         $.usedSpendNonces[owner][nonce] = true;
-        emit SpendNonceUsed(owner, nonce);
-    }
-
-    function _cancelSpend(address owner, bytes32 nonce) private {
-        LKRCSpenderStorage storage $ = _getStorage();
-        if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
-        $.usedSpendNonces[owner][nonce] = true;
-        emit SpendCanceled(owner, nonce);
+        if (canceled) emit SpendCanceled(owner, nonce);
+        else emit SpendNonceUsed(owner, nonce);
     }
 
     /// @dev Records a non-zero `paymentRef` as paid by `owner`, and reverts when it already was.
@@ -675,14 +670,8 @@ contract LKRCSpender is
         uint256 limit = $.executorLimit;
         if (limit == 0) return;
 
-        // solhint-disable-next-line not-rely-on-time
-        uint256 elapsed = block.timestamp - $.executorWindowStart;
-        uint256 spent = $.executorSpentInWindow;
-        // solhint-disable-next-line gas-strict-inequalities
-        if (elapsed >= $.executorLimitPeriod) {
-            $.executorWindowStart += uint64(elapsed - (elapsed % $.executorLimitPeriod));
-            spent = 0;
-        }
+        (uint64 start, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
+        if (start != $.executorWindowStart) $.executorWindowStart = start;
         uint256 available = limit > spent ? limit - spent : 0;
         if (amount > available) revert ExecutorLimitExceeded(amount, available);
         $.executorSpentInWindow = spent + amount;
@@ -692,9 +681,7 @@ contract LKRCSpender is
         LKRCSpenderStorage storage $ = _getStorage();
         uint256 limit = $.executorLimit;
         if (limit == 0) return type(uint256).max;
-        // solhint-disable-next-line not-rely-on-time, gas-strict-inequalities
-        if (block.timestamp - $.executorWindowStart >= $.executorLimitPeriod) return limit;
-        uint256 spent = $.executorSpentInWindow;
+        (, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
         return limit > spent ? limit - spent : 0;
     }
 
@@ -719,18 +706,31 @@ contract LKRCSpender is
 
     /// @dev Moves the window forward by whole periods once the current one has ended.
     function _rollPeriod(Delegation storage d) private {
-        if (d.period == 0) return;
-        // solhint-disable-next-line not-rely-on-time
-        uint256 elapsed = block.timestamp - d.periodStart;
-        if (elapsed < d.period) return;
-        d.periodStart += uint64(elapsed - (elapsed % d.period));
+        (uint64 start, ) = _window(d.periodStart, d.period, d.spentInPeriod);
+        if (start == d.periodStart) return;
+        d.periodStart = start;
         d.spentInPeriod = 0;
     }
 
-    function _currentWindowSpent(Delegation memory d) private view returns (uint256) {
+    function _currentWindowSpent(Delegation memory d) private view returns (uint256 spent) {
+        (, spent) = _window(d.periodStart, d.period, d.spentInPeriod);
+    }
+
+    /// @dev The window rule shared by delegations and the executor limit: windows of `period`
+    /// seconds run back to back from `start`, and a `period` of 0 is one window that never ends.
+    /// @param start Start of the window that `spent` was counted in.
+    /// @return currentStart Start of the window the current time falls in.
+    /// @return currentSpent What was spent in that window: `spent`, or 0 once a new one began.
+    function _window(
+        uint64 start,
+        uint64 period,
+        uint256 spent
+    ) private view returns (uint64 currentStart, uint256 currentSpent) {
+        if (period == 0) return (start, spent);
         // solhint-disable-next-line not-rely-on-time
-        if (d.period == 0 || block.timestamp - d.periodStart < d.period) return d.spentInPeriod;
-        return 0;
+        uint256 elapsed = block.timestamp - start;
+        if (elapsed < period) return (start, spent);
+        return (start + uint64(elapsed - (elapsed % period)), 0);
     }
 
     function _getExisting(uint256 id) private view returns (Delegation storage d) {

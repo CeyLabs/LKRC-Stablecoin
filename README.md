@@ -315,55 +315,7 @@ Nobody but the holder can revoke a delegation or change its rules, the admin inc
 
 ### Reference
 
-Functions:
-
-| Function | Who | What it does |
-| --- | --- | --- |
-| `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)` | Holder | Creates a delegation over the caller's tokens and returns its id |
-| `createDelegationBySig(request, deadline, signature)` | Anyone | Same, from the holder's signature |
-| `revokeDelegation(id)` | Holder | Revokes for good |
-| `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
-| `spend(id, owner, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
-| `setExecutorLimit(limit, period)` | `DEFAULT_ADMIN_ROLE` | Caps what `EXECUTOR_ROLE` holders may spend per window |
-| `spendBySig(request, signature)` | Anyone, or only `submitter` when the holder named one | Pays one payment the holder signed |
-| `cancelSpend(nonce)` | Holder | Withdraws a payment the caller signed, before it is paid |
-| `cancelSpendBySig(owner, nonce, signature)` | Anyone | Same, from the holder's signature |
-| `invalidateNonce()` | Holder | Voids a delegation message the caller signed and that was not submitted yet |
-| `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
-| `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
-
-Views:
-
-| Function | Returns |
-| --- | --- |
-| `token()` | The LKRC proxy the spender pulls from |
-| `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. The last two window fields are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
-| `spendable(id)` | Most one `spend` could move now (see above) |
-| `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
-| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already used a reference, through `spend` or `spendBySig`. Not proof of a payment. |
-| `isPaymentRefPaid(owner, paymentRef, to, amount)` | Whether the holder paid exactly `amount` to `to` under the reference |
-| `executorLimit()` | The executor limit, its period, and what is available now |
-| `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
-| `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
-| `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
-| `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
-| `paused()`, `hasRole(role, account)` | Pause state and roles |
-
-Events:
-
-| Event | When |
-| --- | --- |
-| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation was created, by transaction or signature. `id`, `owner` and `executor` are indexed. |
-| `DelegationRevoked(id, owner)` | A delegation was revoked |
-| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens. `id`, `owner` and `to` are indexed. |
-| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens. `owner` and `to` are indexed. |
-| `SpendNonceUsed(owner, nonce)` | `spendBySig` paid the payment signed under `nonce`. Both are indexed. |
-| `SpendCanceled(owner, nonce)` | The holder withdrew the payment signed under `nonce`. Both are indexed. |
-| `NonceInvalidated(owner, nonce)` | `invalidateNonce` used up the holder's counter value `nonce`. `owner` is indexed. |
-
-Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
-
-Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `OwnerMismatch(id, expected, actual)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(owner, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)`, `CallerBlacklisted(caller)` and `NotSubmitter(submitter, caller)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
+Every function, view and event of the spender, with arguments and who may call it, is in the [API reference](docs/reference/api.md#lkrcspender). Every error, with its cause and what to do about it, is in the [error reference](docs/reference/errors.md#lkrcspender-errors).
 
 ### Deploying the spender
 

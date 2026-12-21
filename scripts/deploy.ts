@@ -17,7 +17,7 @@ import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
 import { assertDelaysAndLimits, assertRolesAreContracts, GUARDED_TOKEN_ROLES, MIN_MAINNET_DELAY } from "./roleGuard.js";
-import { readMinDelay, uintFromEnv } from "./settings.js";
+import { addressFromEnv, readMinDelay, uintFromEnv } from "./settings.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -38,12 +38,7 @@ async function main() {
     );
   }
 
-  const address = (name: string) => {
-    const value = process.env[name];
-    if (value === undefined || value === "") return deployer.address;
-    if (!ethers.isAddress(value)) throw new Error(`${name} is not a valid address: ${value}`);
-    return ethers.getAddress(value);
-  };
+  const address = (name: string) => addressFromEnv(name) ?? deployer.address;
 
   const roles = {
     admin: address("LKRC_ADMIN"),
@@ -51,9 +46,8 @@ async function main() {
     pauser: address("LKRC_PAUSER"),
     blacklister: address("LKRC_BLACKLISTER"),
     whitelister: address("LKRC_WHITELISTER"),
-    upgrader: process.env.LKRC_UPGRADER
-      ? address("LKRC_UPGRADER")
-      : ((await readDeployment(networkName, "timelock"))?.proxy ?? deployer.address),
+    upgrader:
+      addressFromEnv("LKRC_UPGRADER") ?? (await readDeployment(networkName, "timelock"))?.proxy ?? deployer.address,
   };
   // Seconds between starting an admin handover and accepting it.
   const adminDelay = uintFromEnv("LKRC_ADMIN_DELAY", MIN_MAINNET_DELAY);
@@ -75,7 +69,7 @@ async function main() {
   });
   // Whole tokens. The contract multiplies by 10 ** decimals().
   const initialSupply = BigInt(process.env.LKRC_INITIAL_SUPPLY ?? "0");
-  const minter = process.env.LKRC_MINTER ? ethers.getAddress(process.env.LKRC_MINTER) : undefined;
+  const minter = addressFromEnv("LKRC_MINTER");
   const minterAllowance = BigInt(process.env.LKRC_MINTER_ALLOWANCE ?? "0");
   if (minter !== undefined && roles.masterMinter !== deployer.address) {
     throw new Error("LKRC_MINTER needs the deployer to be the master minter. Leave it empty and configure it later.");

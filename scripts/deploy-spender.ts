@@ -25,7 +25,7 @@ import {
   GUARDED_SPENDER_ROLES,
   MIN_MAINNET_DELAY,
 } from "./roleGuard.js";
-import { readMinDelay, uintFromEnv } from "./settings.js";
+import { addressFromEnv, readMinDelay, uintFromEnv } from "./settings.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -46,15 +46,9 @@ async function main() {
     );
   }
 
-  const optionalAddress = (name: string) => {
-    const value = process.env[name];
-    if (value === undefined || value === "") return undefined;
-    if (!ethers.isAddress(value)) throw new Error(`${name} is not a valid address: ${value}`);
-    return ethers.getAddress(value);
-  };
-  const address = (name: string) => optionalAddress(name) ?? deployer.address;
+  const address = (name: string) => addressFromEnv(name) ?? deployer.address;
 
-  let token = optionalAddress("LKRC_SPENDER_TOKEN") ?? (await readDeployment(networkName))?.proxy;
+  let token = addressFromEnv("LKRC_SPENDER_TOKEN") ?? (await readDeployment(networkName))?.proxy;
   if (token === undefined) {
     if (!isEphemeral(networkName)) {
       throw new Error(`No token address. Deploy the token first or set LKRC_SPENDER_TOKEN.`);
@@ -71,7 +65,7 @@ async function main() {
     admin: address("LKRC_SPENDER_ADMIN"),
     pauser: address("LKRC_SPENDER_PAUSER"),
     upgrader:
-      optionalAddress("LKRC_SPENDER_UPGRADER") ??
+      addressFromEnv("LKRC_SPENDER_UPGRADER") ??
       (await readDeployment(networkName, "timelock"))?.proxy ??
       deployer.address,
   };
@@ -99,7 +93,7 @@ async function main() {
     adminDelayEnv: "LKRC_SPENDER_ADMIN_DELAY",
     executorLimit: { value: executorLimit, env: "LKRC_SPENDER_EXECUTOR_LIMIT" },
   });
-  const executor = optionalAddress("LKRC_SPENDER_EXECUTOR");
+  const executor = addressFromEnv("LKRC_SPENDER_EXECUTOR");
 
   console.log(`Network:  ${networkName} (chain id ${chainId})`);
   console.log(`Deployer: ${deployer.address}`);
