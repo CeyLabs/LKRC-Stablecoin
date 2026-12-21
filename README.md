@@ -125,7 +125,7 @@ The spender never holds tokens. Every payment is a single `transferFrom(holder, 
 
 1. The holder calls `approve(spenderProxy, cap)` on the token, or signs a `permit` for it.
 2. The holder calls `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)`, or signs a `CreateDelegation` message for a relayer to submit. They get back a delegation id (ids start at 1).
-3. The executor calls `spend(id, to, amount, paymentRef)` whenever a payment is due.
+3. The executor calls `spend(id, owner, to, amount, paymentRef)` whenever a payment is due, naming the holder it means to charge.
 4. The holder stops it with `revokeDelegation(id)` (or a signed `RevokeDelegation`), or stops everything by setting their allowance to zero.
 
 ### Delegation rules
@@ -149,6 +149,7 @@ Creating a delegation with `periodLimit == 0` or `maxPerSpend > periodLimit` rev
 | --- | --- |
 | The spender is not paused | `EnforcedPause()` |
 | The delegation exists | `DelegationNotFound(id)` |
+| `owner` is the delegation's owner | `OwnerMismatch(id, expected, actual)` |
 | It is not revoked | `DelegationIsRevoked(id)` |
 | The caller is its executor (or holds `EXECUTOR_ROLE` when `executor` is unset) | `NotExecutor(id, caller)` |
 | It has not expired | `DelegationExpired(id)` |
@@ -159,6 +160,8 @@ Creating a delegation with `periodLimit == 0` or `maxPerSpend > periodLimit` rev
 | The token transfer succeeds (allowance, balance, token rules) | The token's error, for example `ERC20InsufficientAllowance` or `AccountNotWhitelisted` |
 
 A failed spend changes nothing: the payment reference stays unused and the window's total is not touched.
+
+**Naming the owner.** Ids are handed out in the order delegations are created, so which delegation gets an id depends on how transactions are ordered. An id predicted from `nextDelegationId()` or from a simulated call, or read from a block that is later reorganised, can end up naming another holder's delegation. `spend` therefore takes the `owner` the caller means to charge and reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the owner read back from `getDelegation(id)`, which would always match. Take ids from the `DelegationCreated` event of a final transaction.
 
 **Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be used only once per delegation, so a backend that retries a request cannot charge twice. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(id, paymentRef)` tells you whether one has been used.
 
@@ -257,7 +260,7 @@ Functions:
 | `createDelegationBySig(request, deadline, signature)` | Anyone | Same, from the holder's signature |
 | `revokeDelegation(id)` | Holder | Revokes for good |
 | `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
-| `spend(id, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
+| `spend(id, owner, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
 | `spendBySig(owner, to, amount, paymentRef, deadline, signature)` | Anyone | Pays one payment the holder signed |
 | `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
 | `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
@@ -288,7 +291,7 @@ Events:
 
 Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
 
-Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(id, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)` and `SigPaymentRefAlreadyUsed(owner, paymentRef)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
+Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `OwnerMismatch(id, expected, actual)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(id, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)` and `SigPaymentRefAlreadyUsed(owner, paymentRef)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
 
 ### Deploying the spender
 

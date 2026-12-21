@@ -147,6 +147,7 @@ contract LKRCSpender is
     error InvalidExpiry();
     error DelegationNotFound(uint256 id);
     error NotDelegationOwner(uint256 id, address caller);
+    error OwnerMismatch(uint256 id, address expected, address actual);
     error NotExecutor(uint256 id, address caller);
     error DelegationIsRevoked(uint256 id);
     error DelegationExpired(uint256 id);
@@ -331,13 +332,19 @@ contract LKRCSpender is
     // ------------------------------------------------------------------
 
     /// @notice Moves `amount` of the delegation owner's tokens to `to`, within the delegation's rules.
+    /// @param owner The holder the caller means to charge. It must be the owner of delegation `id`.
+    /// Ids are handed out in the order delegations are created, so an id recorded before its
+    /// transaction was final can end up naming another holder's delegation. Naming the owner makes
+    /// such a spend revert instead of charging the wrong holder. Pass the holder from the caller's
+    /// own records, not the one read back from `getDelegation(id)`.
     /// @param paymentRef Optional id of the payment (an invoice or order id, for example). A non-zero
     /// paymentRef can be used only once per delegation, so a retried request cannot charge twice.
-    function spend(uint256 id, address to, uint256 amount, bytes32 paymentRef) external whenNotPaused {
+    function spend(uint256 id, address owner, address to, uint256 amount, bytes32 paymentRef) external whenNotPaused {
         LKRCSpenderStorage storage $ = _getStorage();
         Delegation storage d = _getExisting(id);
         address caller = _msgSender();
 
+        if (d.owner != owner) revert OwnerMismatch(id, owner, d.owner);
         if (d.revoked) revert DelegationIsRevoked(id);
         if (!_isExecutor(d.executor, caller)) revert NotExecutor(id, caller);
         // solhint-disable-next-line not-rely-on-time
@@ -357,7 +364,6 @@ contract LKRCSpender is
         if (amount > available) revert PeriodLimitExceeded(id, amount, available);
         d.spentInPeriod += amount;
 
-        address owner = d.owner;
         emit Spent(id, owner, to, caller, amount, paymentRef);
         $.token.safeTransferFrom(owner, to, amount);
     }

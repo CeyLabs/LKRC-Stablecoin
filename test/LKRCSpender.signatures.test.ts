@@ -258,7 +258,7 @@ describe("LKRCSpender delegations by signature", function () {
       expect(await spender.nonces(alice.address)).to.equal(2n);
 
       await spender.connect(pauser).unpause();
-      await expect(spender.connect(executor).spend(id, merchant.address, units(1n), REF))
+      await expect(spender.connect(executor).spend(id, alice.address, merchant.address, units(1n), REF))
         .to.be.revertedWithCustomError(spender, "DelegationIsRevoked")
         .withArgs(id);
     });
@@ -465,7 +465,7 @@ describe("LKRCSpender delegations by signature", function () {
         .connect(executor)
         .permit(holder.address, spenderAddress, ethers.MaxUint256, deadline, permit.v, permit.r, permit.s);
       await spender.connect(executor).createDelegationBySig(req, created.deadline, created.signature);
-      await expect(spender.connect(executor).spend(1n, bob.address, units(40n), REF))
+      await expect(spender.connect(executor).spend(1n, holder.address, bob.address, units(40n), REF))
         .to.emit(spender, "Spent")
         .withArgs(1n, holder.address, bob.address, executor.address, units(40n), REF);
 
@@ -483,7 +483,7 @@ describe("LKRCSpender delegations by signature", function () {
 
       // The whitelist still decides where the tokens may go.
       const stranger = ethers.Wallet.createRandom().address;
-      await expect(spender.connect(executor).spend(1n, stranger, units(1n), "0x" + "22".repeat(32)))
+      await expect(spender.connect(executor).spend(1n, holder.address, stranger, units(1n), "0x" + "22".repeat(32)))
         .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
         .withArgs(stranger);
     });
