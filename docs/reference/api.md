@@ -44,7 +44,7 @@ Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when th
 
 #### `burn(uint256 amount)`
 
-`MINTER_ROLE`. Burns `amount` from the caller's own balance. Does not restore minter allowance. Reverts while paused.
+`MINTER_ROLE`. Burns `amount` from the caller's own balance. Does not restore minter allowance. Works while paused.
 
 #### `configureMinter(address minter, uint256 minterAllowedAmount)`
 
@@ -65,7 +65,7 @@ Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when th
 
 | Function | Role | Effect |
 | --- | --- | --- |
-| `pause()` | `PAUSER_ROLE` | Blocks transfers, mints and burns, including `destroyBlackFunds` |
+| `pause()` | `PAUSER_ROLE` | Blocks transfers and mints. `burn` and `destroyBlackFunds` still work. |
 | `unpause()` | `PAUSER_ROLE` | Resumes them |
 | `paused()` | Anyone | Current state |
 

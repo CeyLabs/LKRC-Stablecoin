@@ -23,9 +23,9 @@ A blacklisted account cannot send, receive, mint, be minted to, approve, be appr
 
 ### Pause
 
-`PAUSER_ROLE` can halt all transfers, mints and burns on the token. Approvals, permits, role changes, list changes and `cancelAuthorization` keep working, so holders can always withdraw permissions they gave.
+`PAUSER_ROLE` can halt all transfers and mints on the token. Approvals, permits, role changes, list changes and `cancelAuthorization` keep working, so holders can always withdraw permissions they gave.
 
-`destroyBlackFunds` is a burn and is blocked while paused. To seize funds during a pause, unpause briefly or seize before pausing.
+Burns are not paused. `destroyBlackFunds` works while the token is paused, so funds can be seized during an incident without reopening transfers, and a minter can still `burn` its own balance.
 
 ### Capped minting
 

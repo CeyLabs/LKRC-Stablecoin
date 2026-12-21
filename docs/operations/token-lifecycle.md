@@ -96,11 +96,11 @@ Blacklist first and notify the account holder afterwards. Blacklisting does not 
 
 Role: `PAUSER_ROLE`.
 
-- `pause()` on the token stops transfers, mints and burns. Approvals, role changes and list changes still work.
+- `pause()` on the token stops transfers and mints. Burns, approvals, role changes and list changes still work.
 - `pause()` on the spender stops `spend` and `spendBySig` only. Holders can still create and revoke delegations.
 - `unpause()` resumes.
 
-`destroyBlackFunds` is blocked while the token is paused. If funds must be destroyed during an incident, do it before pausing or in a short unpause window.
+`destroyBlackFunds` works while the token is paused, so in an incident you can pause first and destroy funds afterwards without reopening transfers.
 
 ## Incident runbook
 

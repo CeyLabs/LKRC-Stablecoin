@@ -84,7 +84,7 @@ Every movement of tokens passes through one internal function, `_update`. It app
 | --- | --- | --- | --- |
 | Transfer (`transfer`, `transferFrom`, EIP-3009) | Blocked while paused | Sender, recipient and caller must not be listed | Sender and recipient must be listed |
 | Mint | Blocked while paused | Recipient must not be listed | Recipient must be listed (checked in `mint`) |
-| Burn, `destroyBlackFunds` | Blocked while paused | Not checked | Not checked |
+| Burn, `destroyBlackFunds` | Not checked | Not checked | Not checked |
 | Initial supply in `initialize` | Not paused yet | Recipient must not be listed | Not checked |
 
 The caller is the spender in `transferFrom` and the submitter of an EIP-3009 authorization. `approve` and `permit` are refused when the owner or the spender is blacklisted, and stay available while paused.

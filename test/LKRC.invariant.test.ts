@@ -99,7 +99,8 @@ describe("LKRC invariants", function () {
           apply = () => move(null, x.address, value);
         } else if (roll < 78) {
           label = "burn";
-          error = paused ? "EnforcedPause" : balance(minter.address) < value ? "ERC20InsufficientBalance" : undefined;
+          // Burns are not paused.
+          error = balance(minter.address) < value ? "ERC20InsufficientBalance" : undefined;
           send = () => token.connect(minter).burn(value);
           apply = () => move(minter.address, null, value);
         } else if (roll < 83 || (paused && roll < 88)) {
@@ -122,7 +123,7 @@ describe("LKRC invariants", function () {
           };
         } else {
           label = "destroyBlackFunds";
-          error = !listed.has(x.address) ? "AccountNotBlacklisted" : paused ? "EnforcedPause" : undefined;
+          error = !listed.has(x.address) ? "AccountNotBlacklisted" : undefined;
           send = () => token.connect(blacklister).destroyBlackFunds(x.address);
           apply = () => move(x.address, null, balance(x.address));
         }

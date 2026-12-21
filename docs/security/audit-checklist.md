@@ -83,7 +83,7 @@ LKRC                               LKRCSpender
 - [ ] `mint` applies the recipient rules the README states for the blacklist and the whitelist.
 - [ ] `mint` refuses a blacklisted minter.
 - [ ] `burn` only burns the caller's own balance.
-- [ ] `destroyBlackFunds` only works on a blacklisted account, and reverts while the token is paused.
+- [ ] `destroyBlackFunds` only works on a blacklisted account, and works while the token is paused, as does a minter's `burn`. Transfers and mints do not.
 
 ### Signatures
 
