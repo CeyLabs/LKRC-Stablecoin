@@ -14,7 +14,7 @@ Role: `MASTER_MINTER_ROLE`.
 await token.connect(masterMinter).configureMinter(minter, ethers.parseUnits("1000000", 18));
 ```
 
-`configureMinter` replaces the allowance, it does not add to it. To top up, pass the new total. To lower an allowance, call `removeMinter(minter)` first and then configure it again, so the minter cannot use the old allowance in between.
+`configureMinter` replaces the allowance, it does not add to it, so use it to set up a minter. To top up an existing minter, call `incrementMinterAllowance(minter, amount)`. To lower an allowance, call `decrementMinterAllowance(minter, amount)`, which stops at zero. Lowering with `configureMinter` can be front-run: a minter that mints just before it lands can mint the old allowance and then the new one. To stop a minter that is not trusted, call `removeMinter(minter)` or blacklist it.
 
 ## Minting
 
@@ -136,5 +136,5 @@ Run `scripts/upgrade.ts`. It checks the new implementation's storage layout agai
 
 - Reconcile `totalSupply()` with reserves after every mint, burn and `destroyBlackFunds`.
 - Keep minter allowances close to expected volume, so a compromised minter key is bounded.
-- Monitor `MinterConfigured`, `MinterRemoved`, `RoleGranted`, `RoleRevoked`, `Paused`, `Unpaused`, `WhitelistEnabledUpdated` and `Upgraded`.
+- Monitor `MinterConfigured`, `MinterAllowanceIncremented`, `MinterAllowanceDecremented`, `MinterRemoved`, `RoleGranted`, `RoleRevoked`, `Paused`, `Unpaused`, `WhitelistEnabledUpdated` and `Upgraded`.
 - Record the transaction hash of every privileged action alongside the approval that authorised it.

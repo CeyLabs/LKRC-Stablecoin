@@ -164,6 +164,101 @@ describe("LKRC minter allowances", function () {
     });
   });
 
+  describe("incrementMinterAllowance and decrementMinterAllowance", function () {
+    it("adds to what is left", async function () {
+      const { token, masterMinter, signers } = await allowanceFixture();
+      const { minter, alice } = signers;
+      await token.connect(minter).mint(alice.address, units(30n));
+
+      await expect(token.connect(masterMinter).incrementMinterAllowance(minter.address, units(5n)))
+        .to.emit(token, "MinterAllowanceIncremented")
+        .withArgs(minter.address, units(5n), units(75n));
+      expect(await token.minterAllowance(minter.address)).to.equal(units(75n));
+    });
+
+    it("takes off what is left, stopping at zero", async function () {
+      const { token, masterMinter, signers } = await allowanceFixture();
+      const { minter } = signers;
+
+      await expect(token.connect(masterMinter).decrementMinterAllowance(minter.address, units(40n)))
+        .to.emit(token, "MinterAllowanceDecremented")
+        .withArgs(minter.address, units(40n), units(60n));
+      expect(await token.minterAllowance(minter.address)).to.equal(units(60n));
+
+      // More than is left takes it to zero, and the event says how much was really taken.
+      await expect(token.connect(masterMinter).decrementMinterAllowance(minter.address, units(1_000n)))
+        .to.emit(token, "MinterAllowanceDecremented")
+        .withArgs(minter.address, units(60n), 0n);
+      expect(await token.minterAllowance(minter.address)).to.equal(0n);
+      expect(await token.isMinter(minter.address)).to.equal(true);
+    });
+
+    it("a minter that mints first cannot end up above its old allowance, unlike with configureMinter", async function () {
+      const { token, masterMinter, minter2, signers } = await allowanceFixture();
+      const { minter, alice } = signers;
+      const before = await token.totalSupply();
+
+      // The master minter means to lower 100 to 10. The minter gets its mint in first.
+      await token.connect(minter).mint(alice.address, units(100n));
+      await token.connect(masterMinter).decrementMinterAllowance(minter.address, units(90n));
+      await expect(token.connect(minter).mint(alice.address, 1n)).to.be.revertedWithCustomError(
+        token,
+        "MinterAllowanceExceeded",
+      );
+      expect(await token.totalSupply()).to.equal(before + units(100n));
+
+      // The same with configureMinter leaves the minter 10 more to mint: 110 in total.
+      await token.connect(masterMinter).configureMinter(minter2.address, units(100n));
+      await token.connect(minter2).mint(alice.address, units(100n));
+      await token.connect(masterMinter).configureMinter(minter2.address, units(10n));
+      await token.connect(minter2).mint(alice.address, units(10n));
+      expect(await token.totalSupply()).to.equal(before + units(210n));
+    });
+
+    it("refuses an account that is not a minter, and a change of zero", async function () {
+      const { token, masterMinter, minter2, signers } = await allowanceFixture();
+      const asMaster = token.connect(masterMinter);
+
+      for (const call of [asMaster.incrementMinterAllowance, asMaster.decrementMinterAllowance]) {
+        await expect(call(minter2.address, 1n))
+          .to.be.revertedWithCustomError(token, "NotMinter")
+          .withArgs(minter2.address);
+        await expect(call(signers.minter.address, 0n)).to.be.revertedWithCustomError(token, "ZeroAllowanceChange");
+      }
+      expect(await token.isMinter(minter2.address)).to.equal(false);
+      expect(await token.minterAllowance(minter2.address)).to.equal(0n);
+    });
+
+    it("refuses an increment past the largest number", async function () {
+      const { token, masterMinter, ethers, signers } = await allowanceFixture();
+      await expect(
+        token.connect(masterMinter).incrementMinterAllowance(signers.minter.address, ethers.MaxUint256),
+      ).to.be.revertedWithPanic(0x11);
+      expect(await token.minterAllowance(signers.minter.address)).to.equal(units(100n));
+    });
+
+    it("only MASTER_MINTER_ROLE can call them", async function () {
+      const { token, signers } = await allowanceFixture();
+      const role = await token.MASTER_MINTER_ROLE();
+      for (const caller of [signers.admin, signers.minter, signers.alice]) {
+        await expect(token.connect(caller).incrementMinterAllowance(signers.minter.address, 1n))
+          .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
+          .withArgs(caller.address, role);
+        await expect(token.connect(caller).decrementMinterAllowance(signers.minter.address, 1n))
+          .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
+          .withArgs(caller.address, role);
+      }
+    });
+
+    it("work while paused, like configureMinter", async function () {
+      const { token, masterMinter, signers } = await allowanceFixture();
+      await token.connect(signers.pauser).pause();
+      await token.connect(masterMinter).decrementMinterAllowance(signers.minter.address, units(1n));
+      await token.connect(masterMinter).incrementMinterAllowance(signers.minter.address, units(2n));
+      expect(await token.minterAllowance(signers.minter.address)).to.equal(units(101n));
+    });
+  });
+
   describe("removing a minter", function () {
     it("removeMinter takes the role and clears the allowance", async function () {
       const { token, signers, masterMinter } = await allowanceFixture();

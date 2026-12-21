@@ -32,7 +32,7 @@ flowchart TD
 2. **Checks.** For a mint, the recipient must be whitelisted and not blacklisted, and the amount must fit the minter's remaining allowance. The contract enforces all three.
 3. **Execution.** The minter calls `mint(to, amount)`, or `burn(amount)` on tokens returned to it.
 4. **Settlement.** Custodians update fiat ledgers, and supply is reconciled against reserves.
-5. **Allowance top-up.** When a minter's allowance runs low, the master minter sets a new one with `configureMinter`, after whatever approval policy requires.
+5. **Allowance top-up.** When a minter's allowance runs low, the master minter adds to it with `incrementMinterAllowance`, after whatever approval policy requires.
 
 ```mermaid
 sequenceDiagram
