@@ -348,6 +348,7 @@ The tests in [`test/`](test) are split by area:
 - `LKRCSpender.test.ts`: delegations, spend limits and windows, executors, payment references, pause, and how the token's pause and blacklist apply.
 - `LKRCSpender.signatures.test.ts`: delegations, revocations and single payments by signature, together with the token's permit.
 - `LKRCSpender.invariant.test.ts`: seeded random operations checked against a model of the spender.
+- `deployRoleGuard.test.ts`: the check that stops a Base mainnet deployment with a powerful role on a single key.
 
 Run `npm test -- --coverage` for a coverage report.
 
@@ -503,6 +504,8 @@ Deploying a contract and controlling it are two separate things:
 - **The role holders** are the addresses passed to `initialize`. These are what control the token and the spender afterwards, and they can all be Safes.
 
 When every `LKRC_*` and `LKRC_SPENDER_*` role variable is set to a Safe, the deployer receives no role at all. Once the deployment is done, its key cannot mint, pause, upgrade or change anything, so it is safe to throw away. The proxy is created and `initialize` runs in the same transaction, and the implementation contracts cannot be initialized on their own, so nobody can take over the contracts between steps.
+
+**The scripts enforce the most important part of this on Base mainnet.** Every role defaults to the deployer when its variable is empty, so one forgotten variable would leave a single key able to upgrade the contracts or mint. On chain id `8453`, `scripts/deploy.ts` refuses to run unless `LKRC_ADMIN`, `LKRC_MASTER_MINTER` and `LKRC_UPGRADER` are contracts (a Safe or a timelock), and `scripts/deploy-spender.ts` does the same for `LKRC_SPENDER_ADMIN` and `LKRC_SPENDER_UPGRADER`. A role left on the deployer, or set to any address without code on Base, stops the script before anything is deployed, with a message that lists each role to fix. So create the Safes on Base before deploying. Since the master minter cannot be the deployer there, leave `LKRC_MINTER` empty and have the master minter Safe call `configureMinter` afterwards. Other networks are not checked.
 
 ### 1. Create the Safes
 
