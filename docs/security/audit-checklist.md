@@ -38,38 +38,41 @@ LKRC                               LKRCSpender
 
 | Role | Can do | Role admin |
 | --- | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`, switch the whitelist on and off | Itself |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE` and `UPGRADER_ROLE`, switch the whitelist on and off | Itself (one holder, two-step handover) |
 | `MASTER_MINTER_ROLE` | `configureMinter`, `incrementMinterAllowance`, `decrementMinterAllowance`, `removeMinter` | `DEFAULT_ADMIN_ROLE` |
 | `MINTER_ROLE` | `mint` up to its allowance, `burn` its own balance | `MASTER_MINTER_ROLE` |
 | `PAUSER_ROLE` | `pause`, `unpause` | `DEFAULT_ADMIN_ROLE` |
 | `BLACKLISTER_ROLE` | Manage the blacklist, `destroyBlackFunds` | `DEFAULT_ADMIN_ROLE` |
 | `WHITELISTER_ROLE` | Manage the transfer whitelist | `DEFAULT_ADMIN_ROLE` |
-| `UPGRADER_ROLE` | Upgrade the implementation | `DEFAULT_ADMIN_ROLE` |
+| `UPGRADER_ROLE` | Upgrade the implementation | Itself |
 
 ### Roles on the spender
 
 | Role | Can do | Role admin |
 | --- | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every other role | Itself |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke `EXECUTOR_ROLE` and `PAUSER_ROLE`, `setExecutorLimit` | Itself (one holder, two-step handover) |
 | `EXECUTOR_ROLE` | `spend` on delegations that leave `executor` unset | `DEFAULT_ADMIN_ROLE` |
 | `PAUSER_ROLE` | `pause`, `unpause` | `DEFAULT_ADMIN_ROLE` |
-| `UPGRADER_ROLE` | Upgrade the implementation | `DEFAULT_ADMIN_ROLE` |
+| `UPGRADER_ROLE` | Upgrade the implementation | Itself |
 
 ### Checks
 
 - [ ] Every privileged function carries the `onlyRole` modifier for the role in the tables above, and no other path reaches the same state change.
-- [ ] `DEFAULT_ADMIN_ROLE` and `UPGRADER_ROLE` on both contracts, and `MASTER_MINTER_ROLE` on the token, are held by a multisig. An upgrade should also pass through a timelock.
+- [ ] `DEFAULT_ADMIN_ROLE` on both contracts and `MASTER_MINTER_ROLE` on the token are held by a multisig. `UPGRADER_ROLE` on both is held only by `LKRCTimelock`, whose delay is at least 24 hours and whose only proposer is a multisig.
+- [ ] The admin cannot grant or revoke `UPGRADER_ROLE`, on either contract.
+- [ ] The timelock has no admin besides itself.
 - [ ] No role is left with the deployer after deployment. The deploy scripts default every role to the deployer when its environment variable is unset.
-- [ ] Moving a role is a grant followed by a revoke. Moving `DEFAULT_ADMIN_ROLE` is one step with no confirmation, so the new admin is verified before the old one renounces.
+- [ ] Moving a role is a grant followed by a revoke. `DEFAULT_ADMIN_ROLE` has one holder, cannot be granted, and moves only through `beginDefaultAdminTransfer` and, after the delay, `acceptDefaultAdminTransfer` by the new admin.
 - [ ] The executor keys are held in a signer with its own limits, since `EXECUTOR_ROLE` can spend every platform managed delegation within its rules.
 
-**Key risk:** an upgrade replaces all logic at once. A compromised `UPGRADER_ROLE` or `DEFAULT_ADMIN_ROLE` on the token can mint or move any balance, and on the spender can pull every holder's allowance. The contracts do not enforce a delay or a second approver, so the multisig and timelock above are the control.
+**Key risk:** an upgrade replaces all logic at once. A malicious upgrade of the token can mint or move any balance, and of the spender can pull every holder's allowance. The timelock gives holders and the team at least 24 hours to see one coming and cancel it. A compromised `DEFAULT_ADMIN_ROLE` on the token can still appoint a master minter or a blacklister at once.
 
 ## Token behaviour
 
 ### Transfers
 
 - [ ] `transfer`, `transferFrom` and the EIP-3009 functions all pass through `_update`, and there is no other way to move a balance.
+- [ ] A `transferFrom` of zero by anyone but the sender reverts, so a third party cannot write `Transfer` events between two holders.
 - [ ] `_update` blocks everything while paused.
 - [ ] A transfer is refused when the sender, the recipient or the caller is blacklisted.
 - [ ] While the whitelist is on, a transfer is refused unless both the sender and the recipient are whitelisted.
@@ -109,6 +112,8 @@ LKRC                               LKRCSpender
 - [ ] Payee, expiry, per-spend limit and period limit are each enforced at their boundary values.
 - [ ] The window rolls forward by whole periods, and a window is never overspent.
 - [ ] A non-zero payment reference works once per holder across `spend` and `spendBySig`, and a failed spend leaves it unused.
+- [ ] `isPaymentRefPaid` is true only for the recipient and amount that were actually paid under a reference, so a reference a holder used up themselves does not confirm an order.
+- [ ] The executor limit bounds what `EXECUTOR_ROLE` holders move per window across all platform managed delegations, a failed spend is not counted, and delegations with their own executor are not counted.
 - [ ] `spend` and `spendBySig` refuse a caller that is on the token's blacklist.
 - [ ] State is updated before the token is called, and the spender never holds tokens.
 - [ ] The holder's allowance to the spender bounds all delegations and signed payments together.

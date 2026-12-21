@@ -42,7 +42,7 @@ describe("LKRC", function () {
       const { token, signers } = await fixture();
       const a = signers.alice.address;
 
-      await expect(token.connect(signers.alice).initialize(1n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
+      await expect(token.connect(signers.alice).initialize(1n, 0n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
         token,
         "InvalidInitialization",
       );
@@ -56,7 +56,7 @@ describe("LKRC", function () {
         "LKRC",
         await upgradesApi.erc1967.getImplementationAddress(proxyAddress),
       );
-      await expect(implementation.initialize(1n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
+      await expect(implementation.initialize(1n, 0n, a, a, a, a, a, a)).to.be.revertedWithCustomError(
         implementation,
         "InvalidInitialization",
       );
@@ -71,7 +71,7 @@ describe("LKRC", function () {
       for (let i = 0; i < 6; i++) {
         const roles = [a, a, a, a, a, a];
         roles[i] = ethers.ZeroAddress;
-        await expect(upgradesApi.deployProxy(LKRC, [1n, ...roles], { kind: "uups" })).to.be.revertedWithCustomError(
+        await expect(upgradesApi.deployProxy(LKRC, [1n, 0n, ...roles], { kind: "uups" })).to.be.revertedWithCustomError(
           LKRC,
           "ZeroAddress",
         );
@@ -203,7 +203,6 @@ describe("LKRC", function () {
         .to.emit(token, "AddedToBlacklist")
         .withArgs(alice.address);
       expect(await token.isBlacklisted(alice.address)).to.equal(true);
-      expect(await token.blacklist(alice.address)).to.equal(true);
       await expect(asBlacklister.addToBlacklist(alice.address))
         .to.be.revertedWithCustomError(token, "AccountAlreadyBlacklisted")
         .withArgs(alice.address);
@@ -361,8 +360,9 @@ describe("LKRC", function () {
       const { ethers, upgradesApi, token, proxyAddress, signers } = await fixture();
       const UPGRADER_ROLE = await token.UPGRADER_ROLE();
 
-      await token.connect(signers.admin).grantRole(UPGRADER_ROLE, signers.carol.address);
-      await token.connect(signers.admin).revokeRole(UPGRADER_ROLE, signers.upgrader.address);
+      // The role is its own admin, so the holder passes it on.
+      await token.connect(signers.upgrader).grantRole(UPGRADER_ROLE, signers.carol.address);
+      await token.connect(signers.carol).revokeRole(UPGRADER_ROLE, signers.upgrader.address);
 
       const asOld = await ethers.getContractFactory("LKRCV2Mock", signers.upgrader);
       await expect(upgradesApi.upgradeProxy(proxyAddress, asOld)).to.be.revertedWithCustomError(

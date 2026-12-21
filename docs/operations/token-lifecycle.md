@@ -118,13 +118,13 @@ Role: `DEFAULT_ADMIN_ROLE` (and `MASTER_MINTER_ROLE` for minters).
 
 To move a role, call `grantRole(role, newAccount)` and then `revokeRole(role, oldAccount)`. A role can have several holders, so skipping the revoke leaves the old account with the power.
 
-To move `DEFAULT_ADMIN_ROLE`, grant it to the new admin, have the new admin send a transaction to prove it can act, and only then have the old admin call `renounceRole`. This cannot be undone if it goes wrong.
+To move `DEFAULT_ADMIN_ROLE`, the admin calls `beginDefaultAdminTransfer(newAdmin)`. After the delay (`defaultAdminDelay()`), the new admin calls `acceptDefaultAdminTransfer()`. Until then the admin can call `cancelDefaultAdminTransfer()`. `grantRole` does not work for this role.
 
 ## Upgrades
 
-Role: `UPGRADER_ROLE`.
+Role: `UPGRADER_ROLE`, held by the timelock.
 
-Run `scripts/upgrade.ts`. It checks the new implementation's storage layout against the deployed one. If the signer holds `UPGRADER_ROLE` it upgrades. Otherwise it deploys the implementation and prints the `upgradeToAndCall` transaction for the multisig to send. See the README for the full procedure.
+Run `scripts/upgrade.ts`. It checks the new implementation's storage layout against the deployed one. If the signer holds `UPGRADER_ROLE` (a testnet) it upgrades. Otherwise it deploys the implementation and prints the `schedule` call the multisig sends to the timelock and the `execute` call for after the delay. The multisig can cancel a scheduled upgrade until it is executed.
 
 ## Gas
 

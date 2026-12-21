@@ -3,7 +3,8 @@ pragma solidity 0.8.28;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
+// solhint-disable-next-line max-line-length
+import {AccessControlDefaultAdminRulesUpgradeable} from "@openzeppelin/contracts-upgradeable/access/extensions/AccessControlDefaultAdminRulesUpgradeable.sol";
 import {ERC20Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
 // solhint-disable-next-line max-line-length
 import {ERC20PermitUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20PermitUpgradeable.sol";
@@ -26,7 +27,7 @@ contract LKRC is
     ERC20Upgradeable,
     ERC20PermitUpgradeable,
     PausableUpgradeable,
-    AccessControlUpgradeable,
+    AccessControlDefaultAdminRulesUpgradeable,
     UUPSUpgradeable
 {
     /// @notice Can mint up to its allowance, and burn its own balance.
@@ -39,7 +40,9 @@ contract LKRC is
     bytes32 public constant BLACKLISTER_ROLE = keccak256("BLACKLISTER_ROLE");
     /// @notice Can add and remove accounts from the transfer whitelist.
     bytes32 public constant WHITELISTER_ROLE = keccak256("WHITELISTER_ROLE");
-    /// @notice Can upgrade the implementation. Meant to be held by a multisig or timelock.
+    /// @notice Can upgrade the implementation. Meant to be held by a timelock. The role is its own
+    /// admin: only a holder can grant or revoke it, so DEFAULT_ADMIN_ROLE cannot hand itself the
+    /// role and skip the timelock's delay.
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
     // The EIP-712 type strings are long by nature.
@@ -109,6 +112,7 @@ contract LKRC is
     error InvalidAuthorizationSignature();
     error InvalidPermitSignature(address owner);
     error CallerNotPayee(address caller, address payee);
+    error ZeroValueTransferByThirdParty(address caller, address from);
 
     modifier notBlacklisted(address account) {
         _checkNotBlacklisted(account);
@@ -124,7 +128,11 @@ contract LKRC is
     /// and empty, and there are no minters until the master minter configures them.
     /// @param initialSupply Whole tokens (not wei) minted to `admin`. The admin has to be
     /// whitelisted before it can move them.
-    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes every role but MINTER_ROLE.
+    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes every role but MINTER_ROLE
+    /// and UPGRADER_ROLE. There is exactly one admin. Handing the role over takes two steps,
+    /// `beginDefaultAdminTransfer` and, after `adminDelay`, `acceptDefaultAdminTransfer` by the
+    /// new admin, so it cannot be lost to a mistyped address.
+    /// @param adminDelay Seconds between starting an admin handover and accepting it.
     /// @param masterMinter Receives MASTER_MINTER_ROLE, which manages minters and their allowances.
     /// @param pauser Receives PAUSER_ROLE.
     /// @param blacklister Receives BLACKLISTER_ROLE.
@@ -132,6 +140,7 @@ contract LKRC is
     /// @param upgrader Receives UPGRADER_ROLE.
     function initialize(
         uint256 initialSupply,
+        uint48 adminDelay,
         address admin,
         address masterMinter,
         address pauser,
@@ -153,15 +162,15 @@ contract LKRC is
         __ERC20_init("LKRC Token", "LKRC");
         __ERC20Permit_init("LKRC Token");
         __Pausable_init();
-        __AccessControl_init();
+        __AccessControlDefaultAdminRules_init(adminDelay, admin);
 
-        _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(MASTER_MINTER_ROLE, masterMinter);
         _grantRole(PAUSER_ROLE, pauser);
         _grantRole(BLACKLISTER_ROLE, blacklister);
         _grantRole(WHITELISTER_ROLE, whitelister);
         _grantRole(UPGRADER_ROLE, upgrader);
         _setRoleAdmin(MINTER_ROLE, MASTER_MINTER_ROLE);
+        _setRoleAdmin(UPGRADER_ROLE, UPGRADER_ROLE);
 
         if (initialSupply > 0) {
             _mint(admin, initialSupply * 10 ** decimals());
@@ -180,11 +189,11 @@ contract LKRC is
         LKRCStorage storage $ = _getLKRCStorage();
         address minter = _msgSender();
         _checkNotBlacklisted(minter);
-        if (!$.whitelistDisabled && !$.whitelisted[to]) revert AccountNotWhitelisted(to);
-        uint256 allowance = $.minterAllowance[minter];
-        if (amount > allowance) revert MinterAllowanceExceeded(minter, allowance, amount);
+        _checkWhitelisted(to);
+        uint256 mintable = $.minterAllowance[minter];
+        if (amount > mintable) revert MinterAllowanceExceeded(minter, mintable, amount);
         unchecked {
-            $.minterAllowance[minter] = allowance - amount;
+            $.minterAllowance[minter] = mintable - amount;
         }
         _mint(to, amount);
     }
@@ -229,9 +238,9 @@ contract LKRC is
         if (decrement == 0) revert ZeroAllowanceChange();
         if (!hasRole(MINTER_ROLE, minter)) revert NotMinter(minter);
         LKRCStorage storage $ = _getLKRCStorage();
-        uint256 allowance = $.minterAllowance[minter];
-        uint256 taken = decrement > allowance ? allowance : decrement;
-        uint256 newAllowance = allowance - taken;
+        uint256 mintable = $.minterAllowance[minter];
+        uint256 taken = decrement > mintable ? mintable : decrement;
+        uint256 newAllowance = mintable - taken;
         $.minterAllowance[minter] = newAllowance;
         emit MinterAllowanceDecremented(minter, taken, newAllowance);
     }
@@ -309,10 +318,6 @@ contract LKRC is
         uint256 dirtyFunds = balanceOf(blackListedUser);
         _burn(blackListedUser, dirtyFunds);
         emit DestroyedBlackFunds(blackListedUser, dirtyFunds);
-    }
-
-    function blacklist(address account) external view returns (bool) {
-        return _getLKRCStorage().blacklisted[account];
     }
 
     function isBlacklisted(address account) external view returns (bool) {
@@ -550,6 +555,9 @@ contract LKRC is
     /// - Transfers need the sender, the recipient and the caller (the spender in `transferFrom`,
     ///   the submitter of an authorization) to be off the blacklist, and, while the whitelist is
     ///   on, the sender and the recipient to be on it.
+    /// - A transfer of zero is only accepted from the sender itself. `transferFrom(from, to, 0)`
+    ///   needs no allowance, so without this anyone could write `Transfer` events between two
+    ///   holders into their history (address poisoning).
     /// - Mints need the recipient to be off the blacklist. The whitelist is not checked here:
     ///   `mint` checks it for the recipient, and the initial supply minted in `initialize` goes
     ///   to the admin before any account can be whitelisted.
@@ -562,8 +570,11 @@ contract LKRC is
             _checkNotBlacklisted(to);
             if (from != address(0)) {
                 _checkNotBlacklisted(from);
-                _checkNotBlacklisted(_msgSender());
-                _checkWhitelisted(from, to);
+                address caller = _msgSender();
+                _checkNotBlacklisted(caller);
+                _checkWhitelisted(from);
+                _checkWhitelisted(to);
+                if (value == 0 && caller != from) revert ZeroValueTransferByThirdParty(caller, from);
             }
         }
         super._update(from, to, value);
@@ -634,12 +645,10 @@ contract LKRC is
         if (_getLKRCStorage().blacklisted[account]) revert AccountBlacklisted(account);
     }
 
-    /// @dev Reverts unless both `from` and `to` are whitelisted, while the whitelist is on.
-    function _checkWhitelisted(address from, address to) private view {
+    /// @dev Reverts unless `account` is whitelisted, while the whitelist is on.
+    function _checkWhitelisted(address account) private view {
         LKRCStorage storage $ = _getLKRCStorage();
-        if ($.whitelistDisabled) return;
-        if (!$.whitelisted[from]) revert AccountNotWhitelisted(from);
-        if (!$.whitelisted[to]) revert AccountNotWhitelisted(to);
+        if (!$.whitelistDisabled && !$.whitelisted[account]) revert AccountNotWhitelisted(account);
     }
 
     function _getLKRCStorage() private pure returns (LKRCStorage storage $) {

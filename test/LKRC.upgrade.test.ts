@@ -28,7 +28,7 @@ describe("LKRC upgradeToAndCall", function () {
     const { token, v2Address, implementation, signers } = await withV2();
     const before = await implementation();
     const a = signers.upgrader.address;
-    const data = token.interface.encodeFunctionData("initialize", [1n, a, a, a, a, a, a]);
+    const data = token.interface.encodeFunctionData("initialize", [1n, 0n, a, a, a, a, a, a]);
 
     await expect(token.connect(signers.upgrader).upgradeToAndCall(v2Address, data)).to.be.revertedWithCustomError(
       token,
@@ -61,7 +61,7 @@ describe("LKRC upgradeToAndCall", function () {
     const { v2, signers } = await withV2();
     const a = signers.alice.address;
 
-    await expect(v2.initialize(1n, a, a, a, a, a, a)).to.be.revertedWithCustomError(v2, "InvalidInitialization");
+    await expect(v2.initialize(1n, 0n, a, a, a, a, a, a)).to.be.revertedWithCustomError(v2, "InvalidInitialization");
     await expect(v2.initializeV2(1n)).to.be.revertedWithCustomError(v2, "InvalidInitialization");
   });
 });

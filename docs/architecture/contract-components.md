@@ -5,7 +5,7 @@ LKRC is made of two contracts, each deployed behind its own ERC1967 proxy and up
 - **`LKRC`** is the token: an ERC20 with capped, role based minting, a pause, a blacklist, a transfer whitelist, and approvals and payments by signature.
 - **`LKRCSpender`** lets a holder delegate rate limited spending of their LKRC to an executor, or sign a single payment for anyone to submit.
 
-The proxy address is the address users and integrations use. The implementation behind it can be replaced by `UPGRADER_ROLE`, and all state stays in the proxy.
+The proxy address is the address users and integrations use. The implementation behind it can be replaced by `UPGRADER_ROLE`, which the timelock (`LKRCTimelock`) holds, so every upgrade waits out its delay, and all state stays in the proxy.
 
 ## Inheritance
 
@@ -33,7 +33,7 @@ graph TD
 | `ERC20Upgradeable` | Balances, allowances, `Transfer` and `Approval` events |
 | `ERC20PermitUpgradeable` | EIP-2612 `permit`, the EIP-712 domain and permit nonces |
 | `PausableUpgradeable` | `paused()` and the `whenNotPaused` check |
-| `AccessControlUpgradeable` | Roles, `grantRole`, `revokeRole`, `renounceRole` |
+| `AccessControlDefaultAdminRulesUpgradeable` | Roles, `grantRole`, `revokeRole`, `renounceRole`, and a single admin that is handed over in two steps with a delay |
 | `UUPSUpgradeable` | `upgradeToAndCall`, authorised by `_authorizeUpgrade` |
 | `EIP712Upgradeable`, `NoncesUpgradeable` | The spender's signing domain and per-holder nonce |
 
@@ -114,9 +114,9 @@ The token's rules still apply to every spend: its pause, its blacklist (holder, 
 
 | Contract | Role | Purpose |
 | --- | --- | --- |
-| Both | `DEFAULT_ADMIN_ROLE` | Grants and revokes roles. On the token it also switches the whitelist on and off. |
+| Both | `DEFAULT_ADMIN_ROLE` | Grants and revokes roles other than `UPGRADER_ROLE`. On the token it also switches the whitelist on and off, and on the spender it sets the executor limit. |
 | Both | `PAUSER_ROLE` | Pauses and unpauses |
-| Both | `UPGRADER_ROLE` | Replaces the implementation |
+| Both | `UPGRADER_ROLE` | Replaces the implementation. Its own admin, held by the timelock. |
 | Token | `MASTER_MINTER_ROLE` | Manages minters and their allowances. Admin of `MINTER_ROLE`. |
 | Token | `MINTER_ROLE` | Mints up to its allowance, burns its own balance |
 | Token | `BLACKLISTER_ROLE` | Manages the blacklist, destroys blacklisted funds |
@@ -162,5 +162,5 @@ Both contracts also emit OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `Ro
 - **One choke point.** All transfer rules live in `_update`, so no token movement can skip them.
 - **Errors are custom errors,** not revert strings. See the [Error Reference](../reference/errors.md).
 - **The whitelist starts on and empty.** Nothing can be transferred or minted until accounts are whitelisted, or until the admin switches the whitelist off.
-- **Upgrades are powerful.** A new implementation can change any rule, so `UPGRADER_ROLE` and `DEFAULT_ADMIN_ROLE` belong in a multisig, with upgrades behind a timelock.
+- **Upgrades are powerful.** A new implementation can change any rule, so `UPGRADER_ROLE` sits on a timelock that only a multisig can propose to, and the admin cannot grant that role.
 - **Delegations are immutable.** To change a delegation's rules, the holder revokes it and creates a new one.

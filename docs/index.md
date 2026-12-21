@@ -119,8 +119,8 @@ await token.connect(pauser).unpause();
 ## Security considerations
 
 - **One rule for every transfer.** Pause, blacklist and whitelist are enforced in a single internal function that every token movement passes through.
-- **Roles, not an owner.** Each privileged function needs a specific role. `DEFAULT_ADMIN_ROLE` can grant itself the others, so it must be protected like the most powerful of them.
-- **Upgrades change everything.** A new implementation can alter any rule. Hold `UPGRADER_ROLE` and `DEFAULT_ADMIN_ROLE` in a multisig, with upgrades behind a timelock.
+- **Roles, not an owner.** Each privileged function needs a specific role. `DEFAULT_ADMIN_ROLE` can appoint the others except the upgrader, has one holder, and is handed over in two steps with a delay.
+- **Upgrades change everything, so they wait.** A new implementation can alter any rule. `UPGRADER_ROLE` is held by a timelock: every upgrade is public for at least 24 hours before it takes effect.
 - **Capped minting.** A minter is limited by its allowance.
 - **Signatures are single use.** Every signed message is bound to the chain, the proxy address and a nonce.
 

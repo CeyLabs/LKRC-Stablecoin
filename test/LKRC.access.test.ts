@@ -1,5 +1,5 @@
 import { expect } from "chai";
-import { fixture, INITIAL_SUPPLY, units } from "./helpers/fixture.js";
+import { ADMIN_DELAY, connectionPromise, fixture, INITIAL_SUPPLY, units } from "./helpers/fixture.js";
 import type { LKRC } from "../types/ethers-contracts/index.js";
 
 describe("LKRC initialization and access control", function () {
@@ -12,6 +12,7 @@ describe("LKRC initialization and access control", function () {
         LKRC,
         [
           initialSupply,
+          ADMIN_DELAY,
           ...(roles ?? [admin, masterMinter, pauser, blacklister, whitelister, upgrader].map((s) => s.address)),
         ],
         { kind: "uups" },
@@ -86,18 +87,13 @@ describe("LKRC initialization and access control", function () {
       expect(await token.UPGRADER_ROLE()).to.equal(ethers.id("UPGRADER_ROLE"));
     });
 
-    it("puts MINTER_ROLE under MASTER_MINTER_ROLE and every other role under DEFAULT_ADMIN_ROLE", async function () {
+    it("puts MINTER_ROLE under MASTER_MINTER_ROLE, UPGRADER_ROLE under itself and the rest under DEFAULT_ADMIN_ROLE", async function () {
       const { ethers, token } = await fixture();
 
-      for (const name of [
-        "MASTER_MINTER_ROLE",
-        "PAUSER_ROLE",
-        "BLACKLISTER_ROLE",
-        "WHITELISTER_ROLE",
-        "UPGRADER_ROLE",
-      ]) {
+      for (const name of ["MASTER_MINTER_ROLE", "PAUSER_ROLE", "BLACKLISTER_ROLE", "WHITELISTER_ROLE"]) {
         expect(await token.getRoleAdmin(ethers.id(name)), name).to.equal(ethers.ZeroHash);
       }
+      expect(await token.getRoleAdmin(ethers.id("UPGRADER_ROLE"))).to.equal(ethers.id("UPGRADER_ROLE"));
       expect(await token.getRoleAdmin(ethers.ZeroHash)).to.equal(ethers.ZeroHash);
       expect(await token.getRoleAdmin(ethers.id("MINTER_ROLE"))).to.equal(ethers.id("MASTER_MINTER_ROLE"));
     });
@@ -148,7 +144,7 @@ describe("LKRC initialization and access control", function () {
       await expect(asAdmin.revokeRole(role, alice.address)).to.not.emit(token, "RoleRevoked");
     });
 
-    it("does not let role holders grant or revoke their own role", async function () {
+    it("does not let role holders grant or revoke their own role, except the upgrader", async function () {
       const { token, signers } = await fixture();
       const adminRole = await token.DEFAULT_ADMIN_ROLE();
       const cases = [
@@ -157,7 +153,6 @@ describe("LKRC initialization and access control", function () {
         [signers.pauser, await token.PAUSER_ROLE(), adminRole],
         [signers.blacklister, await token.BLACKLISTER_ROLE(), adminRole],
         [signers.whitelister, await token.WHITELISTER_ROLE(), adminRole],
-        [signers.upgrader, await token.UPGRADER_ROLE(), adminRole],
       ] as const;
 
       for (const [holder, role, roleAdmin] of cases) {
@@ -191,15 +186,58 @@ describe("LKRC initialization and access control", function () {
       );
     });
 
-    it("supports handing the admin role over to a new account", async function () {
+    it("keeps UPGRADER_ROLE out of the admin's reach", async function () {
+      const { token, signers } = await fixture();
+      const { admin, upgrader, carol } = signers;
+      const role = await token.UPGRADER_ROLE();
+
+      // The admin cannot hand itself the role, or take it from the timelock.
+      for (const tx of [
+        token.connect(admin).grantRole(role, admin.address),
+        token.connect(admin).revokeRole(role, upgrader.address),
+      ]) {
+        await expect(tx)
+          .to.be.revertedWithCustomError(token, "AccessControlUnauthorizedAccount")
+          .withArgs(admin.address, role);
+      }
+
+      // Only a holder can pass it on.
+      await token.connect(upgrader).grantRole(role, carol.address);
+      await token.connect(carol).revokeRole(role, upgrader.address);
+      expect(await token.hasRole(role, carol.address)).to.equal(true);
+      expect(await token.hasRole(role, upgrader.address)).to.equal(false);
+    });
+
+    it("hands the admin role over in two steps, after the delay", async function () {
       const { token, signers } = await fixture();
       const { admin, carol, alice } = signers;
+      const { networkHelpers } = await connectionPromise;
       const adminRole = await token.DEFAULT_ADMIN_ROLE();
       const pauserRole = await token.PAUSER_ROLE();
+      expect(await token.defaultAdmin()).to.equal(admin.address);
+      expect(await token.defaultAdminDelay()).to.equal(ADMIN_DELAY);
 
-      await token.connect(admin).grantRole(adminRole, carol.address);
-      await token.connect(carol).revokeRole(adminRole, admin.address);
+      // A second admin cannot simply be granted.
+      await expect(token.connect(admin).grantRole(adminRole, carol.address)).to.be.revertedWithCustomError(
+        token,
+        "AccessControlEnforcedDefaultAdminRules",
+      );
 
+      await token.connect(admin).beginDefaultAdminTransfer(carol.address);
+      // Too early, and only the new admin can accept.
+      await expect(token.connect(carol).acceptDefaultAdminTransfer()).to.be.revertedWithCustomError(
+        token,
+        "AccessControlEnforcedDefaultAdminDelay",
+      );
+      await networkHelpers.time.increase(ADMIN_DELAY + 1n);
+      await expect(token.connect(alice).acceptDefaultAdminTransfer()).to.be.revertedWithCustomError(
+        token,
+        "AccessControlInvalidDefaultAdmin",
+      );
+      await token.connect(carol).acceptDefaultAdminTransfer();
+
+      expect(await token.defaultAdmin()).to.equal(carol.address);
+      expect(await token.hasRole(adminRole, admin.address)).to.equal(false);
       await expect(token.connect(admin).grantRole(pauserRole, alice.address)).to.be.revertedWithCustomError(
         token,
         "AccessControlUnauthorizedAccount",
@@ -208,16 +246,38 @@ describe("LKRC initialization and access control", function () {
       expect(await token.hasRole(pauserRole, alice.address)).to.equal(true);
     });
 
-    it("freezes role management for good once the last admin renounces", async function () {
+    it("lets the admin call off a handover to a wrong address", async function () {
+      const { token, signers } = await fixture();
+      const { admin, carol } = signers;
+      const { networkHelpers } = await connectionPromise;
+
+      await token.connect(admin).beginDefaultAdminTransfer(carol.address);
+      await token.connect(admin).cancelDefaultAdminTransfer();
+      await networkHelpers.time.increase(ADMIN_DELAY + 1n);
+      await expect(token.connect(carol).acceptDefaultAdminTransfer()).to.be.revertedWithCustomError(
+        token,
+        "AccessControlInvalidDefaultAdmin",
+      );
+      expect(await token.defaultAdmin()).to.equal(admin.address);
+    });
+
+    it("does not let the admin renounce in one step", async function () {
       const { token, signers } = await fixture();
       const { admin, minter, bob } = signers;
+      const { networkHelpers } = await connectionPromise;
       const adminRole = await token.DEFAULT_ADMIN_ROLE();
 
-      await token.connect(admin).renounceRole(adminRole, admin.address);
-      await expect(token.connect(admin).grantRole(adminRole, admin.address)).to.be.revertedWithCustomError(
+      await expect(token.connect(admin).renounceRole(adminRole, admin.address)).to.be.revertedWithCustomError(
         token,
-        "AccessControlUnauthorizedAccount",
+        "AccessControlEnforcedDefaultAdminDelay",
       );
+      expect(await token.defaultAdmin()).to.equal(admin.address);
+
+      // Giving the role up for good takes a handover to the zero address and the same wait.
+      await token.connect(admin).beginDefaultAdminTransfer("0x0000000000000000000000000000000000000000");
+      await networkHelpers.time.increase(ADMIN_DELAY + 1n);
+      await token.connect(admin).renounceRole(adminRole, admin.address);
+      expect(await token.defaultAdmin()).to.equal("0x0000000000000000000000000000000000000000");
 
       // The other roles keep working.
       await token.connect(minter).mint(bob.address, 1n);

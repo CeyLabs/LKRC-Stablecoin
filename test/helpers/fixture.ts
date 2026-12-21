@@ -10,6 +10,9 @@ export const units = (n: bigint) => n * 10n ** 18n;
 /** What the fixture's minter may mint: enough that tests outside the allowance ones never hit it. */
 export const MINTER_ALLOWANCE = units(1_000_000_000n);
 
+/** Seconds between starting an admin handover and accepting it, in the fixtures. */
+export const ADMIN_DELAY = 2n * 24n * 60n * 60n;
+
 export const connectionPromise = hre.network.create();
 
 /**
@@ -32,6 +35,7 @@ async function deployFixture() {
     LKRC,
     [
       INITIAL_SUPPLY,
+      ADMIN_DELAY,
       admin.address,
       masterMinter.address,
       pauser.address,

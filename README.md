@@ -26,13 +26,19 @@ Upgrades use the UUPS pattern (ERC-1822 / ERC-1967): the upgrade function lives 
 
 | Role | Can do | Suggested holder in production |
 | --- | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`, switch the whitelist on and off | Multisig |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE` and `UPGRADER_ROLE`, switch the whitelist on and off. One account at a time, handed over in two steps with a delay. | Multisig |
 | `MASTER_MINTER_ROLE` | Add and remove minters and set each one's mint allowance. Admin of `MINTER_ROLE`. | Multisig |
 | `MINTER_ROLE` | `mint` up to its allowance, and `burn` from its own balance | Issuance/treasury account |
 | `PAUSER_ROLE` | `pause`, `unpause` | Operations account that can react quickly |
 | `BLACKLISTER_ROLE` | Manage the blacklist, `destroyBlackFunds` | Compliance account |
 | `WHITELISTER_ROLE` | Manage the transfer whitelist | Compliance or onboarding account |
-| `UPGRADER_ROLE` | Upgrade the implementation | Multisig behind a timelock |
+| `UPGRADER_ROLE` | Upgrade the implementation. It is its own admin: only a holder can grant or revoke it. | The timelock ([`LKRCTimelock`](contracts/LKRCTimelock.sol)), with a multisig as its proposer |
+
+**Admin handover.** There is one admin at a time, and `grantRole(DEFAULT_ADMIN_ROLE, ...)` is refused. To hand the role over, the admin calls `beginDefaultAdminTransfer(newAdmin)`, and after the delay set at deployment (`defaultAdminDelay()`), the new admin calls `acceptDefaultAdminTransfer()`. Until then the admin can call it off with `cancelDefaultAdminTransfer()`. A mistyped address cannot take the role, because it cannot accept. Renouncing takes the same two steps, with the zero address as the new admin. This is OpenZeppelin's `AccessControlDefaultAdminRules`, on the token and on the spender.
+
+**Upgrades wait.** `UPGRADER_ROLE` is meant for the timelock alone. The admin cannot grant it, so not even the admin Safe can upgrade without the delay. An upgrade is scheduled on the timelock, stays visible on chain for its delay (24 hours by default) and can be cancelled in that time. See [Upgrading through the timelock](#upgrading-through-the-timelock).
+
+**Zero-value transfers.** `transfer(to, 0)` by the holder works as in any ERC-20. A `transferFrom(from, to, 0)` by anyone else reverts with `ZeroValueTransferByThirdParty(caller, from)`. It needs no allowance, so without this rule anyone could write `Transfer` events between two holders into their history, which is how address-poisoning scams work.
 
 The admin holds no other role by default, so it cannot mint, whitelist or upgrade until it grants itself the role (for minting, the master minter role).
 
@@ -93,7 +99,7 @@ CancelAuthorization(address authorizer,bytes32 nonce)
 
 ### What changed from the non-upgradeable version
 
-- The constructor became `initialize(initialSupply, admin, masterMinter, pauser, blacklister, whitelister, upgrader)`, called once through the proxy.
+- The constructor became `initialize(initialSupply, adminDelay, admin, masterMinter, pauser, blacklister, whitelister, upgrader)`, called once through the proxy. `adminDelay` is the wait, in seconds, between starting an admin handover and accepting it.
 - The single owner was split into the roles above. `Ownable` functions (`owner`, `transferOwnership`) are gone.
 - `burn` now burns from the caller (who needs `MINTER_ROLE`) instead of from the owner.
 - Pausing now also blocks mints and burns, not only transfers.
@@ -173,7 +179,9 @@ A failed spend changes nothing: the payment reference stays unused and the windo
 
 **Naming the owner.** Ids are handed out in the order delegations are created, so which delegation gets an id depends on how transactions are ordered. An id predicted from `nextDelegationId()` or from a simulated call, or read from a block that is later reorganised, can end up naming another holder's delegation. `spend` therefore takes the `owner` the caller means to charge and reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the owner read back from `getDelegation(id)`, which would always match. Take ids from the `DelegationCreated` event of a final transaction.
 
-**Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be paid only once per holder, across all of the holder's delegations and `spendBySig`, so a backend that retries a request cannot charge twice, even on another delegation. Another holder may pay the same reference. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(owner, paymentRef)` tells you whether a holder has paid one.
+**Payment references.** `paymentRef` is any 32 bytes the caller chooses, typically a hash of an invoice or order id. A non-zero reference can be paid only once per holder, across all of the holder's delegations and `spendBySig`, so a backend that retries a request cannot charge twice, even on another delegation. Another holder may pay the same reference. Pass `bytes32(0)` to skip the check. `isPaymentRefUsed(owner, paymentRef)` tells you whether a holder has used one.
+
+**Confirming a payment.** A used reference does not prove that the order was paid. A holder can use a reference up themselves, for example with a tiny payment to their own wallet on a delegation they control, and the platform's `spend` then reverts with `PaymentRefAlreadyUsed`. So never mark an order as paid because its reference is used or because that error came back. Confirm it with `isPaymentRefPaid(owner, paymentRef, to, amount)`, which is true only when that holder paid exactly that amount to that recipient under the reference, or from the `Spent` or `SpentBySig` event with the expected `to` and `amount`.
 
 **Before charging**, `spendable(id)` returns the most one `spend` could move right now: the smallest of what the per-spend and window limits leave, the holder's allowance to the spender and the holder's balance. It returns 0 for a revoked or expired delegation and while the spender is paused. It does not check the token's pause, blacklist or whitelist, so a spend can still fail on those.
 
@@ -287,63 +295,27 @@ A delegation by signature gives exactly what the holder signed and no more, but 
 
 | Role | Can do | Suggested holder in production |
 | --- | --- | --- |
-| `DEFAULT_ADMIN_ROLE` | Grant and revoke every role | Multisig |
+| `DEFAULT_ADMIN_ROLE` | Grant and revoke `EXECUTOR_ROLE` and `PAUSER_ROLE`, set the executor limit. One account at a time, handed over in two steps with a delay, as on the token. | Multisig |
 | `EXECUTOR_ROLE` | Call `spend` on delegations that leave `executor` unset. Not granted at initialization. | The payments backend's hot keys |
 | `PAUSER_ROLE` | `pause` and `unpause` all spends | Operations account that can react quickly |
-| `UPGRADER_ROLE` | Upgrade the implementation | Multisig behind a timelock |
+| `UPGRADER_ROLE` | Upgrade the implementation. It is its own admin: only a holder can grant or revoke it. | The timelock ([`LKRCTimelock`](contracts/LKRCTimelock.sol)), with a multisig as its proposer |
 
 Nobody but the holder can revoke a delegation or change its rules, the admin included. Revoking `EXECUTOR_ROLE` from a key stops it from spending on platform managed delegations; delegations that name an `executor` directly are not affected by roles.
 
-`initialize(token, admin, pauser, upgrader)` sets the token address (the LKRC proxy) and grants the three roles. It reverts with `ZeroAddress()` if any of them is zero.
+`initialize(token, admin, pauser, upgrader, adminDelay, executorLimit, executorLimitPeriod)` sets the token address (the LKRC proxy), grants the three roles, and sets the admin handover delay and the executor limit. It reverts with `ZeroAddress()` if any of the four addresses is zero.
+
+### Executor limit
+
+`EXECUTOR_ROLE` keys sign payments all day, so they live in a hot backend. The executor limit bounds what they can move if one is stolen: all `EXECUTOR_ROLE` holders together can spend at most `limit` wei per `period` seconds, across every platform managed delegation (one that leaves `executor` unset). A spend above what is left reverts with `ExecutorLimitExceeded(amount, available)`.
+
+- The admin sets it with `setExecutorLimit(limit, period)`, which starts a fresh window and emits `ExecutorLimitUpdated(limit, period)`. `setExecutorLimit(0, 0)` removes the cap.
+- `executorLimit()` returns the limit, the period and what is still available now. `spendable(id)` takes it into account.
+- Delegations that name their own executor and `spendBySig` are not counted. Those are the holder's own arrangements.
+- Windows are back to back, so up to twice the limit can be spent across a window boundary. Size it with that in mind, and for the busiest day you expect, since payments stop when it is reached.
 
 ### Reference
 
-Functions:
-
-| Function | Who | What it does |
-| --- | --- | --- |
-| `createDelegation(executor, payee, maxPerSpend, periodLimit, period, validUntil)` | Holder | Creates a delegation over the caller's tokens and returns its id |
-| `createDelegationBySig(request, deadline, signature)` | Anyone | Same, from the holder's signature |
-| `revokeDelegation(id)` | Holder | Revokes for good |
-| `revokeDelegationBySig(id, owner, deadline, signature)` | Anyone | Same, from the holder's signature |
-| `spend(id, owner, to, amount, paymentRef)` | Executor | Pays within the delegation's rules |
-| `spendBySig(request, signature)` | Anyone, or only `submitter` when the holder named one | Pays one payment the holder signed |
-| `cancelSpend(nonce)` | Holder | Withdraws a payment the caller signed, before it is paid |
-| `cancelSpendBySig(owner, nonce, signature)` | Anyone | Same, from the holder's signature |
-| `invalidateNonce()` | Holder | Voids a delegation message the caller signed and that was not submitted yet |
-| `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts spending |
-| `upgradeToAndCall(impl, data)` | `UPGRADER_ROLE` | UUPS upgrade |
-
-Views:
-
-| Function | Returns |
-| --- | --- |
-| `token()` | The LKRC proxy the spender pulls from |
-| `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. The last two window fields are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
-| `spendable(id)` | Most one `spend` could move now (see above) |
-| `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
-| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
-| `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
-| `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
-| `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
-| `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
-| `paused()`, `hasRole(role, account)` | Pause state and roles |
-
-Events:
-
-| Event | When |
-| --- | --- |
-| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation was created, by transaction or signature. `id`, `owner` and `executor` are indexed. |
-| `DelegationRevoked(id, owner)` | A delegation was revoked |
-| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens. `id`, `owner` and `to` are indexed. |
-| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens. `owner` and `to` are indexed. |
-| `SpendNonceUsed(owner, nonce)` | `spendBySig` paid the payment signed under `nonce`. Both are indexed. |
-| `SpendCanceled(owner, nonce)` | The holder withdrew the payment signed under `nonce`. Both are indexed. |
-| `NonceInvalidated(owner, nonce)` | `invalidateNonce` used up the holder's counter value `nonce`. `owner` is indexed. |
-
-Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded` and `Initialized`. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
-
-Errors: `ZeroAddress()`, `ZeroAmount()`, `InvalidLimits()`, `InvalidExpiry()`, `DelegationNotFound(id)`, `NotDelegationOwner(id, caller)`, `OwnerMismatch(id, expected, actual)`, `NotExecutor(id, caller)`, `DelegationIsRevoked(id)`, `DelegationExpired(id)`, `PayeeNotAllowed(id, to)`, `PerSpendLimitExceeded(id, amount, maxPerSpend)`, `PeriodLimitExceeded(id, amount, available)`, `PaymentRefAlreadyUsed(owner, paymentRef)`, `SignatureExpired(deadline)`, `InvalidSignature(owner)`, `CallerBlacklisted(caller)` and `NotSubmitter(submitter, caller)`, plus OpenZeppelin's (`EnforcedPause`, `AccessControlUnauthorizedAccount`, and the token's own errors passed through from `transferFrom`).
+Every function, view and event of the spender, with arguments and who may call it, is in the [API reference](docs/reference/api.md#lkrcspender). Every error, with its cause and what to do about it, is in the [error reference](docs/reference/errors.md#lkrcspender-errors).
 
 ### Deploying the spender
 
@@ -430,7 +402,10 @@ Create a throwaway wallet and fund it with Base Sepolia ETH from a Base Sepolia 
 | `DEPLOYER_PRIVATE_KEY` | Yes | Key of the funded deployer account. |
 | `ETHERSCAN_API_KEY` | For verification | [Etherscan API key](https://etherscan.io/apidashboard). One key covers BaseScan. |
 | `LKRC_INITIAL_SUPPLY` | No | Whole LKRC minted to the admin. Defaults to `0`. |
-| `LKRC_ADMIN`, `LKRC_MASTER_MINTER`, `LKRC_PAUSER`, `LKRC_BLACKLISTER`, `LKRC_WHITELISTER`, `LKRC_UPGRADER` | No | Role holders. Each defaults to the deployer. |
+| `LKRC_ADMIN`, `LKRC_MASTER_MINTER`, `LKRC_PAUSER`, `LKRC_BLACKLISTER`, `LKRC_WHITELISTER`, `LKRC_UPGRADER` | No | Role holders. Each defaults to the deployer, except that `LKRC_UPGRADER` defaults to the timelock from `scripts/deploy-timelock.ts` when one was deployed. |
+| `LKRC_ADMIN_DELAY` | No | Seconds between starting an admin handover and accepting it. Defaults to `86400`. |
+| `LKRC_TIMELOCK_DELAY`, `LKRC_TIMELOCK_PROPOSERS`, `LKRC_TIMELOCK_EXECUTORS` | No | For `scripts/deploy-timelock.ts`: the upgrade delay in seconds (default `86400`), and comma separated accounts that may propose and execute (default the deployer). |
+| `LKRC_SPENDER_ADMIN_DELAY`, `LKRC_SPENDER_EXECUTOR_LIMIT`, `LKRC_SPENDER_EXECUTOR_LIMIT_PERIOD` | No | For the spender: the admin handover delay (default `86400`), the executor limit in whole LKRC (default `0`, no cap) and its window in seconds (default `86400`). |
 | `LKRC_MINTER`, `LKRC_MINTER_ALLOWANCE` | No | A minter to configure in the same run, and how many whole LKRC it may mint. Needs the deployer to be the master minter. |
 
 If you would rather not keep the key in a file, store it in Hardhat's encrypted keystore instead: `npx hardhat keystore set DEPLOYER_PRIVATE_KEY`.
@@ -512,7 +487,7 @@ The same script upgrades either proxy. It upgrades the token by default; set `LK
 The script always checks the new implementation against the deployed one first and stops if the storage layout is incompatible or the contract is not upgrade safe. What happens next depends on the signer:
 
 - **The signer holds `UPGRADER_ROLE`** (the testnet default): the new implementation is deployed and the proxy is upgraded.
-- **It does not** (the upgrader is a multisig or timelock): only the new implementation is deployed. The script prints the `upgradeToAndCall` call for the upgrader to send to the proxy.
+- **It does not** (the upgrader is the timelock): only the new implementation is deployed. The script prints the `schedule` call a proposer sends to the timelock, and the `execute` call for after the delay.
 
 To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_CALL_FN` and `LKRC_UPGRADE_CALL_ARGS` (a JSON array). The call is included in both the direct upgrade and the printed `upgradeToAndCall` data.
 
@@ -530,7 +505,7 @@ To run an initializer in the same transaction as the upgrade, set `LKRC_UPGRADE_
 A `base` network (chain id `8453`, `BASE_RPC_URL`, and `CHAIN_ID=8453` if you set `CHAIN_ID`) is configured for when that time comes. The steps for deploying there with Safe wallets as the role holders are in [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet). Before using it:
 
 - Get the contracts audited.
-- Give every role its own account, on the spender as well as the token. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on a multisig behind a timelock.
+- Give every role its own account, on the spender as well as the token. Put `DEFAULT_ADMIN_ROLE` and `MASTER_MINTER_ROLE` on multisigs and `UPGRADER_ROLE` on the timelock, with a multisig as its proposer.
 - Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters with allowances that match the reserves you hold.
 - Run static analysis, for example `slither . --filter-paths node_modules`.
 
@@ -542,7 +517,7 @@ Things to plan for:
 
 - **Roles that act often or fast.** `MINTER_ROLE` and the spender's `EXECUTOR_ROLE` need a signer quorum for every mint or spend when held by a Safe. That is fine for minting, but the executor is normally the payments backend's own hot key (an EOA, or a Safe module that the backend controls), since it has to call `spend` without people signing. Give `PAUSER_ROLE` a Safe with a low threshold so an incident can be stopped quickly.
 - **Deploying and upgrading.** The scripts need a plain key to sign, so a throwaway key deploys and the Safes get the roles. See [Deploying with Safe accounts](#deploying-with-safe-accounts-mainnet) for the full steps, including upgrades through the upgrader Safe.
-- **Lock-out.** Do not revoke or renounce `DEFAULT_ADMIN_ROLE` from a Safe until another account holds it. With no admin, no role can be granted again, and only an upgrade can recover.
+- **Lock-out.** The admin role cannot be lost to a typo: a handover only completes when the new admin accepts it, after the delay. Giving it up for good is still possible, through a handover to the zero address, and then no role can be granted again except by an upgrade. `UPGRADER_ROLE` is its own admin, so if the timelock ever renounces it, the contract can never be upgraded again.
 - **A Safe that holds LKRC** (a treasury, or the admin if `LKRC_INITIAL_SUPPLY` is not 0) has to be whitelisted to move it. It can `approve`, and it can sign a `permit` or an EIP-3009 authorization through the `bytes signature` forms, which take ERC-1271 signatures of any length. The `v, r, s` forms fit only an ECDSA signature (`permit`) or a 65 byte one (EIP-3009). The spender's `createDelegationBySig`, `revokeDelegationBySig` and `spendBySig` take ERC-1271 signatures of any length as well, so a multi-signer Safe can sign those, or simply call the spender directly.
 
 ## Deploying with Safe accounts (mainnet)
@@ -558,7 +533,7 @@ Deploying a contract and controlling it are two separate things:
 
 When every `LKRC_*` and `LKRC_SPENDER_*` role variable is set to a Safe, the deployer receives no role at all. Once the deployment is done, its key cannot mint, pause, upgrade or change anything, so it is safe to throw away. The proxy is created and `initialize` runs in the same transaction, and the implementation contracts cannot be initialized on their own, so nobody can take over the contracts between steps.
 
-**The scripts enforce the most important part of this on Base mainnet.** Every role defaults to the deployer when its variable is empty, so one forgotten variable would leave a single key able to upgrade the contracts or mint. On chain id `8453`, `scripts/deploy.ts` refuses to run unless `LKRC_ADMIN`, `LKRC_MASTER_MINTER` and `LKRC_UPGRADER` are contracts (a Safe or a timelock), and `scripts/deploy-spender.ts` does the same for `LKRC_SPENDER_ADMIN` and `LKRC_SPENDER_UPGRADER`. A role left on the deployer, or set to any address without code on Base, stops the script before anything is deployed, with a message that lists each role to fix. So create the Safes on Base before deploying. Since the master minter cannot be the deployer there, leave `LKRC_MINTER` empty and have the master minter Safe call `configureMinter` afterwards. Other networks are not checked.
+**The scripts enforce the most important part of this on Base mainnet.** Every role defaults to the deployer when its variable is empty, so one forgotten variable would leave a single key able to upgrade the contracts or mint. On chain id `8453`, `scripts/deploy.ts` refuses to run unless `LKRC_ADMIN`, `LKRC_MASTER_MINTER` and the upgrader are contracts, and `scripts/deploy-spender.ts` does the same for `LKRC_SPENDER_ADMIN` and the spender's upgrader. Both also refuse unless the upgrader is a timelock with a delay of at least 24 hours and the admin handover delay is at least 24 hours, and the spender script refuses to deploy without an executor limit. `scripts/deploy-timelock.ts` refuses a delay under 24 hours and a proposer that is not a contract. A role left on the deployer, or set to any address without code on Base, stops the script before anything is deployed, with a message that lists each role to fix. So create the Safes on Base before deploying. Since the master minter cannot be the deployer there, leave `LKRC_MINTER` empty and have the master minter Safe call `configureMinter` afterwards. Other networks are not checked.
 
 ### 1. Create the Safes
 
@@ -568,13 +543,12 @@ In the [Safe app](https://app.safe.global), on Base, create one Safe per role, e
 | --- | --- | --- |
 | `LKRC_ADMIN` | Token `DEFAULT_ADMIN_ROLE` | High threshold, for example 3 of 5 |
 | `LKRC_MASTER_MINTER` | `MASTER_MINTER_ROLE` | High threshold |
-| `LKRC_UPGRADER` | Token `UPGRADER_ROLE` | High threshold |
+| `LKRC_TIMELOCK_PROPOSERS` | Proposes, cancels and executes upgrades on the timelock, which holds `UPGRADER_ROLE` on both contracts | High threshold (it can be the same Safe as `LKRC_ADMIN`) |
 | `LKRC_PAUSER` | Token `PAUSER_ROLE` | Low threshold, so it can act fast in an incident (for example 1 of 3) |
 | `LKRC_BLACKLISTER` | `BLACKLISTER_ROLE` | Compliance team |
 | `LKRC_WHITELISTER` | `WHITELISTER_ROLE` | Compliance or onboarding team |
 | `LKRC_SPENDER_ADMIN` | Spender `DEFAULT_ADMIN_ROLE` | High threshold (it can be the same Safe as `LKRC_ADMIN`) |
 | `LKRC_SPENDER_PAUSER` | Spender `PAUSER_ROLE` | Low threshold (it can be the same Safe as `LKRC_PAUSER`) |
-| `LKRC_SPENDER_UPGRADER` | Spender `UPGRADER_ROLE` | High threshold (it can be the same Safe as `LKRC_UPGRADER`) |
 
 `LKRC_SPENDER_EXECUTOR` is the exception. The executor calls `spend` automatically, so it should be the payments backend's own key, not a Safe that needs people to sign. Minters are added after the deployment (step 6).
 
@@ -605,28 +579,37 @@ LKRC_MASTER_MINTER=0x...   # Safe
 LKRC_PAUSER=0x...          # Safe
 LKRC_BLACKLISTER=0x...     # Safe
 LKRC_WHITELISTER=0x...     # Safe
-LKRC_UPGRADER=0x...        # Safe
+LKRC_UPGRADER=             # leave empty: the timelock deployed in step 4 is used
+LKRC_ADMIN_DELAY=86400     # 24 hours
+
+LKRC_TIMELOCK_DELAY=86400        # 24 hours
+LKRC_TIMELOCK_PROPOSERS=0x...    # Safe
 LKRC_MINTER=               # leave empty: only the master minter Safe can configure minters
 
 LKRC_SPENDER_ADMIN=0x...     # Safe
 LKRC_SPENDER_PAUSER=0x...    # Safe
-LKRC_SPENDER_UPGRADER=0x...  # Safe
+LKRC_SPENDER_UPGRADER=       # leave empty: the same timelock
+LKRC_SPENDER_ADMIN_DELAY=86400
+LKRC_SPENDER_EXECUTOR_LIMIT=5000000        # whole LKRC per window, sized for your busiest day
+LKRC_SPENDER_EXECUTOR_LIMIT_PERIOD=86400
 LKRC_SPENDER_EXECUTOR=0x...  # backend key
 ```
 
-Every role variable must be set. An empty one gives that role to the deployer, which is what you want on testnet and not here. Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters.
+Every role variable must be set, except the two upgraders, which take the timelock. An empty one gives that role to the deployer, which is what you want on testnet and not here. Keep `LKRC_INITIAL_SUPPLY` at 0 and issue through minters.
 
 ### 4. Dry run, then deploy
 
 ```bash
-npx hardhat run scripts/deploy.ts                          # dry run on the in-memory network
-npx hardhat run scripts/deploy-spender.ts                  # dry run of the spender
+npx hardhat run scripts/deploy-timelock.ts                 # dry runs on the in-memory network
+npx hardhat run scripts/deploy.ts
+npx hardhat run scripts/deploy-spender.ts
 
+npx hardhat run scripts/deploy-timelock.ts --network base  # the timelock first
 npx hardhat run scripts/deploy.ts --network base           # the token
 npx hardhat run scripts/deploy-spender.ts --network base   # the spender, pointed at the new token
 ```
 
-Read the role table each script prints and check that every address is the Safe you meant before the transaction goes out. The scripts write `deployments/base.json` and `deployments/base.spender.json`, and the OpenZeppelin plugin writes `.openzeppelin/base.json`. Commit all three.
+Read the role table each script prints and check that every address is the Safe you meant before the transaction goes out. The scripts write `deployments/base.timelock.json`, `deployments/base.json` and `deployments/base.spender.json`, and the OpenZeppelin plugin writes `.openzeppelin/base.json`. Commit all three.
 
 Because the deployer is not the spender's admin, the spender script does not grant `EXECUTOR_ROLE` itself. It prints the `grantRole` call for the spender admin Safe to send instead (step 6).
 
@@ -637,7 +620,7 @@ npx hardhat verify --network base <TOKEN_PROXY>
 npx hardhat verify --network base <SPENDER_PROXY>
 ```
 
-Then, under "Read as Proxy" on BaseScan, check for both contracts that `hasRole(role, safe)` is true for each role and its Safe, and false for each role and the deployer. The role ids are the `..._ROLE` constants on the same page (`DEFAULT_ADMIN_ROLE` is `0x00...00`). Once that checks out, send the deployer's leftover ETH away and discard its key.
+Then, under "Read as Proxy" on BaseScan, check for both contracts that `hasRole(role, safe)` is true for each role and its Safe, that `hasRole(UPGRADER_ROLE, timelock)` is true, that `defaultAdmin()` is the admin Safe, and that every role is false for the deployer. On the timelock, check that `getMinDelay()` is the delay you set. The role ids are the `..._ROLE` constants on the same page (`DEFAULT_ADMIN_ROLE` is `0x00...00`). Once that checks out, send the deployer's leftover ETH away and discard its key.
 
 ### 6. Set up from the Safes
 
@@ -651,7 +634,7 @@ Everything after the deployment is a Safe transaction. In the Safe app, open the
 
 Then run the [smoke test](#6-smoke-test) against mainnet with small amounts.
 
-### Upgrading when the upgrader is a Safe
+### Upgrading through the timelock
 
 The upgrade script is run with the same kind of throwaway deployer key. Since that key does not hold `UPGRADER_ROLE`, the script does not upgrade anything itself:
 
@@ -661,12 +644,14 @@ npx hardhat run scripts/upgrade.ts --network base
 LKRC_UPGRADE_TARGET=spender npx hardhat run scripts/upgrade.ts --network base
 ```
 
-1. The script checks the new implementation against the deployed one, deploys it, and prints a `to` (the proxy) and a `data` (the encoded `upgradeToAndCall`).
+1. The script checks the new implementation against the deployed one, deploys it, and prints two calls to the timelock: `schedule` and `execute`, each as a `to` (the timelock) and a `data`. It also prints the `upgradeToAndCall` they wrap and the id to cancel with.
 2. Verify the new implementation with the command the script prints, so the Safe's signers can read the code they are approving.
-3. In the upgrader Safe, open Transaction Builder, turn on **Custom data**, and enter the printed `to`, a value of `0` and the printed `data`. Signers should check that the `data` names the implementation address they just verified. Then sign and execute.
-4. The script does not update `deployments/base.json` when it cannot upgrade, so after the Safe transaction goes through, set `implementation`, `contract` and `upgradedAt` in the record by hand. Commit it with the updated `.openzeppelin/base.json`.
+3. In the proposer Safe, open Transaction Builder, turn on **Custom data**, and enter the `to`, a value of `0` and the `data` printed for `schedule`. Signers should check that the `data` names the implementation address they just verified. Then sign and execute. The upgrade is now public and waiting.
+4. Announce it, so holders have the delay to review it. If something is wrong, the proposer Safe calls `cancel(id)` on the timelock.
+5. After the delay, the same Safe sends the `execute` call the same way. Only then does the proxy change.
+6. The script does not update `deployments/base.json` when it cannot upgrade, so after the Safe transaction goes through, set `implementation`, `contract` and `upgradedAt` in the record by hand. Commit it with the updated `.openzeppelin/base.json`.
 
-If the upgrader is a timelock owned by a Safe rather than a Safe itself, the Safe schedules the same `to` and `data` on the timelock, and anyone executes it once the delay has passed.
+Pausing, blacklisting and lowering the executor limit are not delayed, so an incident can still be stopped at once. Only the fix that needs new code waits. Changing the timelock's own delay or proposers is itself a proposal that waits out the delay.
 
 ## Project layout
 
@@ -677,6 +662,7 @@ contracts/mocks/                    Test-only contracts: upgrade targets (LKRCV2
                                     and an ERC-1271 smart account (ERC1271WalletMock)
 scripts/deploy.ts                   Deploys the token implementation and proxy
 scripts/deploy-spender.ts           Deploys the spender behind its own proxy
+scripts/deploy-timelock.ts          Deploys the timelock that holds UPGRADER_ROLE
 scripts/upgrade.ts                  Validates and performs an upgrade of either proxy
 scripts/deployments.ts              Reads and writes the records in deployments/
 deployments/                        Deployed addresses per network (<network>.json, <network>.spender.json)

@@ -63,7 +63,6 @@ describe("LKRC pause and blacklist", function () {
       const { token, signers } = await fixture();
       for (const [name, signer] of Object.entries(signers)) {
         expect(await token.isBlacklisted(signer.address), name).to.equal(false);
-        expect(await token.blacklist(signer.address), name).to.equal(false);
       }
     });
 

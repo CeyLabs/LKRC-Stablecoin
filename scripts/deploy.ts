@@ -3,9 +3,12 @@
 //   npx hardhat run scripts/deploy.ts --network baseSepolia
 //
 // Configuration comes from the environment (see .env.example). Every role defaults to the
-// deployer, which is fine for a testnet. On mainnet give each role its own account and put
-// LKRC_ADMIN, LKRC_MASTER_MINTER and LKRC_UPGRADER behind a multisig or timelock. On Base mainnet
-// (chain id 8453) the script refuses to run unless those three are contracts (see roleGuard.ts).
+// deployer, which is fine for a testnet, except the upgrader: it defaults to the timelock that
+// scripts/deploy-timelock.ts recorded, when there is one. On mainnet give each role its own
+// account and put LKRC_ADMIN and LKRC_MASTER_MINTER behind a multisig. On Base mainnet (chain id
+// 8453) the script refuses to run unless those two and the upgrader are contracts, the upgrader
+// is a timelock with a delay of at least 24 hours, and LKRC_ADMIN_DELAY is at least 24 hours
+// (see roleGuard.ts).
 //
 // The token starts with no minters. Set LKRC_MINTER (and LKRC_MINTER_ALLOWANCE, in whole LKRC)
 // to configure one in the same run; that needs the deployer to be the master minter. Otherwise
@@ -13,7 +16,8 @@
 import hre from "hardhat";
 import { upgrades } from "@openzeppelin/hardhat-upgrades";
 import { isEphemeral, readDeployment, writeDeployment } from "./deployments.js";
-import { assertRolesAreContracts, GUARDED_TOKEN_ROLES } from "./roleGuard.js";
+import { assertDelaysAndLimits, assertRolesAreContracts, GUARDED_TOKEN_ROLES, MIN_MAINNET_DELAY } from "./roleGuard.js";
+import { addressFromEnv, readMinDelay, uintFromEnv } from "./settings.js";
 
 async function main() {
   const connection = await hre.network.create();
@@ -34,12 +38,7 @@ async function main() {
     );
   }
 
-  const address = (name: string) => {
-    const value = process.env[name];
-    if (value === undefined || value === "") return deployer.address;
-    if (!ethers.isAddress(value)) throw new Error(`${name} is not a valid address: ${value}`);
-    return ethers.getAddress(value);
-  };
+  const address = (name: string) => addressFromEnv(name) ?? deployer.address;
 
   const roles = {
     admin: address("LKRC_ADMIN"),
@@ -47,8 +46,11 @@ async function main() {
     pauser: address("LKRC_PAUSER"),
     blacklister: address("LKRC_BLACKLISTER"),
     whitelister: address("LKRC_WHITELISTER"),
-    upgrader: address("LKRC_UPGRADER"),
+    upgrader:
+      addressFromEnv("LKRC_UPGRADER") ?? (await readDeployment(networkName, "timelock"))?.proxy ?? deployer.address,
   };
+  // Seconds between starting an admin handover and accepting it.
+  const adminDelay = uintFromEnv("LKRC_ADMIN_DELAY", MIN_MAINNET_DELAY);
   await assertRolesAreContracts({
     chainId,
     deployer: deployer.address,
@@ -57,9 +59,17 @@ async function main() {
     envNames: { admin: "LKRC_ADMIN", masterMinter: "LKRC_MASTER_MINTER", upgrader: "LKRC_UPGRADER" },
     getCode: (holder) => ethers.provider.getCode(holder),
   });
+  await assertDelaysAndLimits({
+    chainId,
+    upgrader: roles.upgrader,
+    upgraderEnv: "LKRC_UPGRADER",
+    getMinDelay: (holder) => readMinDelay(ethers.provider, holder),
+    adminDelay,
+    adminDelayEnv: "LKRC_ADMIN_DELAY",
+  });
   // Whole tokens. The contract multiplies by 10 ** decimals().
   const initialSupply = BigInt(process.env.LKRC_INITIAL_SUPPLY ?? "0");
-  const minter = process.env.LKRC_MINTER ? ethers.getAddress(process.env.LKRC_MINTER) : undefined;
+  const minter = addressFromEnv("LKRC_MINTER");
   const minterAllowance = BigInt(process.env.LKRC_MINTER_ALLOWANCE ?? "0");
   if (minter !== undefined && roles.masterMinter !== deployer.address) {
     throw new Error("LKRC_MINTER needs the deployer to be the master minter. Leave it empty and configure it later.");
@@ -69,6 +79,7 @@ async function main() {
   console.log(`Deployer:       ${deployer.address}`);
   console.log(`Balance:        ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))} ETH`);
   console.log(`Initial supply: ${initialSupply} LKRC, minted to the admin`);
+  console.log(`Admin delay:    ${adminDelay} seconds`);
   console.table(roles);
 
   const LKRC = await ethers.getContractFactory("LKRC", deployer);
@@ -76,6 +87,7 @@ async function main() {
     LKRC,
     [
       initialSupply,
+      adminDelay,
       roles.admin,
       roles.masterMinter,
       roles.pauser,
@@ -109,6 +121,7 @@ async function main() {
       contract: "LKRC",
       deployer: deployer.address,
       roles,
+      adminDelay: adminDelay.toString(),
       ...(minter !== undefined ? { minter, minterAllowance: minterAllowance.toString() } : {}),
       initialSupply: initialSupply.toString(),
       deployedAt: new Date().toISOString(),

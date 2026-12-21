@@ -3,7 +3,8 @@ pragma solidity 0.8.28;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
+// solhint-disable-next-line max-line-length
+import {AccessControlDefaultAdminRulesUpgradeable} from "@openzeppelin/contracts-upgradeable/access/extensions/AccessControlDefaultAdminRulesUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {EIP712Upgradeable} from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
 import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
@@ -45,7 +46,7 @@ interface ILKRCBlacklist {
 /// allowances (which point at the proxy) survive upgrades. All state lives in an ERC-7201 namespace.
 contract LKRCSpender is
     Initializable,
-    AccessControlUpgradeable,
+    AccessControlDefaultAdminRulesUpgradeable,
     PausableUpgradeable,
     EIP712Upgradeable,
     NoncesUpgradeable,
@@ -57,7 +58,9 @@ contract LKRCSpender is
     bytes32 public constant EXECUTOR_ROLE = keccak256("EXECUTOR_ROLE");
     /// @notice Can pause and unpause all spending.
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
-    /// @notice Can upgrade the implementation. Meant to be held by a multisig or timelock.
+    /// @notice Can upgrade the implementation. Meant to be held by a timelock. The role is its own
+    /// admin: only a holder can grant or revoke it, so DEFAULT_ADMIN_ROLE cannot hand itself the
+    /// role and skip the timelock's delay.
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
 
     // The EIP-712 type strings are long by nature.
@@ -104,11 +107,19 @@ contract LKRCSpender is
         IERC20 token;
         uint256 nextDelegationId;
         mapping(uint256 id => Delegation) delegations;
-        /// owner => paymentRef => already paid, through `spend` on any of the owner's delegations
-        /// or through `spendBySig`.
-        mapping(address owner => mapping(bytes32 paymentRef => bool)) usedPaymentRefs;
+        /// owner => paymentRef => what was paid under it, as `keccak256(abi.encode(to, amount))`,
+        /// through `spend` on any of the owner's delegations or through `spendBySig`. Zero when the
+        /// reference was not used.
+        mapping(address owner => mapping(bytes32 paymentRef => bytes32)) paymentRefs;
         /// owner => nonce of a signed payment => already paid or cancelled.
         mapping(address owner => mapping(bytes32 nonce => bool)) usedSpendNonces;
+        /// Most that all EXECUTOR_ROLE holders together may spend in one window. 0 means no cap.
+        uint256 executorLimit;
+        /// Spent by EXECUTOR_ROLE holders so far in the current window.
+        uint256 executorSpentInWindow;
+        /// Length of a window in seconds, and when the current one started.
+        uint64 executorLimitPeriod;
+        uint64 executorWindowStart;
     }
 
     // keccak256(abi.encode(uint256(keccak256("lkrc.storage.LKRCSpender")) - 1)) & ~bytes32(uint256(0xff))
@@ -146,6 +157,8 @@ contract LKRCSpender is
     event SpendCanceled(address indexed owner, bytes32 indexed nonce);
     /// @notice `owner` used up `nonce` of their delegation signatures without acting on it.
     event NonceInvalidated(address indexed owner, uint256 nonce);
+    /// @notice The admin set the cap on what EXECUTOR_ROLE holders may spend per window.
+    event ExecutorLimitUpdated(uint256 limit, uint64 period);
 
     /// @notice What a holder signs for one payment through `spendBySig`.
     /// @param owner The holder who pays and signs.
@@ -202,6 +215,7 @@ contract LKRCSpender is
     error CallerBlacklisted(address caller);
     error NotSubmitter(address submitter, address caller);
     error SpendNonceAlreadyUsed(address owner, bytes32 nonce);
+    error ExecutorLimitExceeded(uint256 amount, uint256 available);
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -210,27 +224,43 @@ contract LKRCSpender is
 
     /// @notice Initializes the proxy. Can only be called once.
     /// @param token_ The token this contract spends (the LKRC proxy address).
-    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes every other role.
+    /// @param admin Receives DEFAULT_ADMIN_ROLE, which grants and revokes EXECUTOR_ROLE and
+    /// PAUSER_ROLE and sets the executor limit. There is exactly one admin, and handing the role
+    /// over takes two steps: `beginDefaultAdminTransfer` and, after `adminDelay`,
+    /// `acceptDefaultAdminTransfer` by the new admin.
     /// @param pauser Receives PAUSER_ROLE.
     /// @param upgrader Receives UPGRADER_ROLE.
+    /// @param adminDelay Seconds between starting an admin handover and accepting it.
+    /// @param executorLimit_ Most that all EXECUTOR_ROLE holders together may spend per window,
+    /// in wei. 0 means no cap. See `setExecutorLimit`.
+    /// @param executorLimitPeriod_ Length of that window in seconds.
     /// @dev EXECUTOR_ROLE is not granted here. The admin grants it to the platform's executor
     /// accounts when platform managed delegations are wanted.
-    function initialize(address token_, address admin, address pauser, address upgrader) external initializer {
+    function initialize(
+        address token_,
+        address admin,
+        address pauser,
+        address upgrader,
+        uint48 adminDelay,
+        uint256 executorLimit_,
+        uint64 executorLimitPeriod_
+    ) external initializer {
         if (token_ == address(0) || admin == address(0) || pauser == address(0) || upgrader == address(0)) {
             revert ZeroAddress();
         }
 
-        __AccessControl_init();
+        __AccessControlDefaultAdminRules_init(adminDelay, admin);
         __Pausable_init();
         __EIP712_init("LKRCSpender", "1");
 
-        _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
         _grantRole(UPGRADER_ROLE, upgrader);
+        _setRoleAdmin(UPGRADER_ROLE, UPGRADER_ROLE);
 
         LKRCSpenderStorage storage $ = _getStorage();
         $.token = IERC20(token_);
         $.nextDelegationId = 1;
+        _setExecutorLimit(executorLimit_, executorLimitPeriod_);
     }
 
     // ------------------------------------------------------------------
@@ -355,8 +385,8 @@ contract LKRCSpender is
         _checkSubmitter(request.submitter, _msgSender());
         _checkSignature(owner, _spendHash(request), request.deadline, signature);
 
-        _useSpendNonce(owner, request.nonce);
-        _usePaymentRef(owner, request.paymentRef);
+        _useSpendNonce(owner, request.nonce, false);
+        _usePaymentRef(owner, request.paymentRef, request.to, request.amount);
 
         emit SpentBySig(owner, request.to, _msgSender(), request.amount, request.paymentRef);
         _getStorage().token.safeTransferFrom(owner, request.to, request.amount);
@@ -365,7 +395,7 @@ contract LKRCSpender is
     /// @notice Withdraws a payment the caller signed for `spendBySig` and that was not paid yet,
     /// by marking its nonce as used. Works while paused.
     function cancelSpend(bytes32 nonce) external {
-        _cancelSpend(_msgSender(), nonce);
+        _useSpendNonce(_msgSender(), nonce, true);
     }
 
     /// @notice Same as `cancelSpend`, from a message `owner` signed. Anyone may submit it, so a
@@ -374,7 +404,7 @@ contract LKRCSpender is
     function cancelSpendBySig(address owner, bytes32 nonce, bytes calldata signature) external {
         bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CANCEL_SPEND_TYPEHASH, owner, nonce)));
         if (!SignatureChecker.isValidSignatureNow(owner, digest, signature)) revert InvalidSignature(owner);
-        _cancelSpend(owner, nonce);
+        _useSpendNonce(owner, nonce, true);
     }
 
     /// @notice Uses up the caller's current `nonces` value, so that a `CreateDelegation` or
@@ -414,7 +444,8 @@ contract LKRCSpender is
         if (amount == 0) revert ZeroAmount();
         if (d.maxPerSpend != 0 && amount > d.maxPerSpend) revert PerSpendLimitExceeded(id, amount, d.maxPerSpend);
 
-        _usePaymentRef(owner, paymentRef);
+        _usePaymentRef(owner, paymentRef, to, amount);
+        if (d.executor == address(0)) _useExecutorLimit(amount);
 
         _rollPeriod(d);
         uint256 available = d.periodLimit - d.spentInPeriod;
@@ -438,6 +469,17 @@ contract LKRCSpender is
         _unpause();
     }
 
+    /// @notice Caps what all EXECUTOR_ROLE holders together may spend, across every platform
+    /// managed delegation (one that leaves `executor` unset), to `limit` wei per `period` seconds.
+    /// It bounds what a stolen executor key can move before the spender is paused or the role is
+    /// revoked. Delegations that name their own executor are not counted. `limit` 0 removes the
+    /// cap. Setting it starts a fresh window.
+    /// @dev Windows are back to back, like a delegation's, so up to twice the limit can be spent
+    /// across a window boundary.
+    function setExecutorLimit(uint256 limit, uint64 period) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setExecutorLimit(limit, period);
+    }
+
     // ------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------
@@ -457,10 +499,33 @@ contract LKRCSpender is
         return _getExisting(id);
     }
 
-    /// @notice True when `owner` has already paid `paymentRef`, through `spend` on any of their
-    /// delegations or through `spendBySig`.
+    /// @notice True when `owner` has used `paymentRef`, through `spend` on any of their
+    /// delegations or through `spendBySig`. It does not say who was paid or how much: a holder
+    /// can use up a reference with a payment of their own. To confirm a payment, use
+    /// `isPaymentRefPaid`.
     function isPaymentRefUsed(address owner, bytes32 paymentRef) external view returns (bool) {
-        return _getStorage().usedPaymentRefs[owner][paymentRef];
+        return _getStorage().paymentRefs[owner][paymentRef] != bytes32(0);
+    }
+
+    /// @notice True when `owner` paid exactly `amount` to `to` under `paymentRef`. This is the
+    /// check for "was this order paid": it is false when the reference was used for another
+    /// recipient or another amount.
+    function isPaymentRefPaid(
+        address owner,
+        bytes32 paymentRef,
+        address to,
+        uint256 amount
+    ) external view returns (bool) {
+        return _getStorage().paymentRefs[owner][paymentRef] == _paymentHash(to, amount);
+    }
+
+    /// @notice The cap on what EXECUTOR_ROLE holders may spend per window.
+    /// @return limit Wei per window. 0 means no cap, and `available` is then the largest number.
+    /// @return period Length of a window in seconds.
+    /// @return available Wei that can still be spent under the cap right now.
+    function executorLimit() external view returns (uint256 limit, uint64 period, uint256 available) {
+        LKRCSpenderStorage storage $ = _getStorage();
+        return ($.executorLimit, $.executorLimitPeriod, _executorAvailable());
     }
 
     /// @notice True when `owner`'s signed payment with this `nonce` was paid or cancelled.
@@ -481,6 +546,7 @@ contract LKRCSpender is
 
     /// @notice The most a single `spend` could move right now: the smallest of what the
     /// delegation's limits leave, the owner's allowance to this contract and the owner's balance.
+    /// A platform managed delegation is also held to what the executor limit leaves.
     /// Returns 0 for a revoked or expired delegation, or while paused. Token side restrictions
     /// (the token's own pause and blacklist) are not checked.
     function spendable(uint256 id) external view returns (uint256) {
@@ -492,6 +558,11 @@ contract LKRCSpender is
         uint256 spent = _currentWindowSpent(d);
         uint256 amount = d.periodLimit - spent;
         if (d.maxPerSpend != 0 && d.maxPerSpend < amount) amount = d.maxPerSpend;
+
+        if (d.executor == address(0)) {
+            uint256 underCap = _executorAvailable();
+            if (underCap < amount) amount = underCap;
+        }
 
         uint256 allowance = $.token.allowance(d.owner, address(this));
         if (allowance < amount) amount = allowance;
@@ -556,27 +627,63 @@ contract LKRCSpender is
     }
 
     /// @dev Uses up a signed payment's nonce, and reverts when it was already paid or cancelled.
-    function _useSpendNonce(address owner, bytes32 nonce) private {
+    /// @param canceled Whether the owner is withdrawing the payment, rather than it being paid.
+    function _useSpendNonce(address owner, bytes32 nonce, bool canceled) private {
         LKRCSpenderStorage storage $ = _getStorage();
         if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
         $.usedSpendNonces[owner][nonce] = true;
-        emit SpendNonceUsed(owner, nonce);
-    }
-
-    function _cancelSpend(address owner, bytes32 nonce) private {
-        LKRCSpenderStorage storage $ = _getStorage();
-        if ($.usedSpendNonces[owner][nonce]) revert SpendNonceAlreadyUsed(owner, nonce);
-        $.usedSpendNonces[owner][nonce] = true;
-        emit SpendCanceled(owner, nonce);
+        if (canceled) emit SpendCanceled(owner, nonce);
+        else emit SpendNonceUsed(owner, nonce);
     }
 
     /// @dev Records a non-zero `paymentRef` as paid by `owner`, and reverts when it already was.
     /// One record per owner is shared by `spend` and `spendBySig`.
-    function _usePaymentRef(address owner, bytes32 paymentRef) private {
+    /// What was paid is kept with it, so `isPaymentRefPaid` can tell a real payment of an order
+    /// from a reference that was merely used up.
+    function _usePaymentRef(address owner, bytes32 paymentRef, address to, uint256 amount) private {
         if (paymentRef == bytes32(0)) return;
         LKRCSpenderStorage storage $ = _getStorage();
-        if ($.usedPaymentRefs[owner][paymentRef]) revert PaymentRefAlreadyUsed(owner, paymentRef);
-        $.usedPaymentRefs[owner][paymentRef] = true;
+        if ($.paymentRefs[owner][paymentRef] != bytes32(0)) revert PaymentRefAlreadyUsed(owner, paymentRef);
+        $.paymentRefs[owner][paymentRef] = _paymentHash(to, amount);
+    }
+
+    /// @dev Never zero for a real payment, since a hash of zero's preimage is not known.
+    function _paymentHash(address to, uint256 amount) private pure returns (bytes32) {
+        return keccak256(abi.encode(to, amount));
+    }
+
+    function _setExecutorLimit(uint256 limit, uint64 period) private {
+        // A cap needs a window, and a window without a cap means nothing.
+        if ((limit == 0) != (period == 0)) revert InvalidLimits();
+        LKRCSpenderStorage storage $ = _getStorage();
+        $.executorLimit = limit;
+        $.executorLimitPeriod = period;
+        // solhint-disable-next-line not-rely-on-time
+        $.executorWindowStart = uint64(block.timestamp);
+        $.executorSpentInWindow = 0;
+        emit ExecutorLimitUpdated(limit, period);
+    }
+
+    /// @dev Counts `amount` against the executor limit, and reverts when the window has less left.
+    function _useExecutorLimit(uint256 amount) private {
+        LKRCSpenderStorage storage $ = _getStorage();
+        uint256 limit = $.executorLimit;
+        if (limit == 0) return;
+
+        (uint64 start, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
+        if (start != $.executorWindowStart) $.executorWindowStart = start;
+        // Never more than the limit: a spend is refused beyond it, and setting the limit starts at zero.
+        uint256 available = limit - spent;
+        if (amount > available) revert ExecutorLimitExceeded(amount, available);
+        $.executorSpentInWindow = spent + amount;
+    }
+
+    function _executorAvailable() private view returns (uint256) {
+        LKRCSpenderStorage storage $ = _getStorage();
+        uint256 limit = $.executorLimit;
+        if (limit == 0) return type(uint256).max;
+        (, uint256 spent) = _window($.executorWindowStart, $.executorLimitPeriod, $.executorSpentInWindow);
+        return limit - spent;
     }
 
     /// @dev Checks who may submit a `Spend` signature: the submitter the owner named, if any, and
@@ -600,18 +707,31 @@ contract LKRCSpender is
 
     /// @dev Moves the window forward by whole periods once the current one has ended.
     function _rollPeriod(Delegation storage d) private {
-        if (d.period == 0) return;
-        // solhint-disable-next-line not-rely-on-time
-        uint256 elapsed = block.timestamp - d.periodStart;
-        if (elapsed < d.period) return;
-        d.periodStart += uint64(elapsed - (elapsed % d.period));
+        (uint64 start, ) = _window(d.periodStart, d.period, d.spentInPeriod);
+        if (start == d.periodStart) return;
+        d.periodStart = start;
         d.spentInPeriod = 0;
     }
 
-    function _currentWindowSpent(Delegation memory d) private view returns (uint256) {
+    function _currentWindowSpent(Delegation memory d) private view returns (uint256 spent) {
+        (, spent) = _window(d.periodStart, d.period, d.spentInPeriod);
+    }
+
+    /// @dev The window rule shared by delegations and the executor limit: windows of `period`
+    /// seconds run back to back from `start`, and a `period` of 0 is one window that never ends.
+    /// @param start Start of the window that `spent` was counted in.
+    /// @return currentStart Start of the window the current time falls in.
+    /// @return currentSpent What was spent in that window: `spent`, or 0 once a new one began.
+    function _window(
+        uint64 start,
+        uint64 period,
+        uint256 spent
+    ) private view returns (uint64 currentStart, uint256 currentSpent) {
+        if (period == 0) return (start, spent);
         // solhint-disable-next-line not-rely-on-time
-        if (d.period == 0 || block.timestamp - d.periodStart < d.period) return d.spentInPeriod;
-        return 0;
+        uint256 elapsed = block.timestamp - start;
+        if (elapsed < period) return (start, spent);
+        return (start + uint64(elapsed - (elapsed % period)), 0);
     }
 
     function _getExisting(uint256 id) private view returns (Delegation storage d) {

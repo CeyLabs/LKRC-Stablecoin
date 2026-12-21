@@ -15,9 +15,9 @@ Functions, events and roles of the two contracts: the token [`LKRC`](../../contr
 
 ### Initialization
 
-#### `initialize(uint256 initialSupply, address admin, address masterMinter, address pauser, address blacklister, address whitelister, address upgrader)`
+#### `initialize(uint256 initialSupply, uint48 adminDelay, address admin, address masterMinter, address pauser, address blacklister, address whitelister, address upgrader)`
 
-Called once, in the transaction that deploys the proxy. Grants one role to each address and mints `initialSupply` whole tokens to `admin`. Reverts with `ZeroAddress()` if any address is zero. The transfer whitelist starts on and empty, and there are no minters.
+Called once, in the transaction that deploys the proxy. Grants one role to each address, sets `adminDelay` as the wait in seconds for an admin handover, makes `UPGRADER_ROLE` its own admin and mints `initialSupply` whole tokens to `admin`. Reverts with `ZeroAddress()` if any address is zero. The transfer whitelist starts on and empty, and there are no minters.
 
 ### ERC20
 
@@ -92,7 +92,7 @@ All state-changing functions need `BLACKLISTER_ROLE`.
 | `addToBlacklistBatch(accounts)` | Lists each account, skipping ones already listed |
 | `removeFromBlacklistBatch(accounts)` | Unlists each account, skipping ones not listed |
 | `destroyBlackFunds(blackListedUser)` | Burns the whole balance of a blacklisted account. Emits `DestroyedBlackFunds`. |
-| `isBlacklisted(account)`, `blacklist(account)` | Whether the account is listed |
+| `isBlacklisted(account)` | Whether the account is listed |
 
 ### Whitelist
 
@@ -152,12 +152,18 @@ CancelAuthorization(address authorizer,bytes32 nonce)
 | `hasRole(role, account)` | Whether the account holds the role |
 | `getRoleAdmin(role)` | The role that grants and revokes `role` |
 | `grantRole(role, account)`, `revokeRole(role, account)` | Callable by the role's admin |
-| `renounceRole(role, callerConfirmation)` | Gives up the caller's own role |
+| `renounceRole(role, callerConfirmation)` | Gives up the caller's own role. For `DEFAULT_ADMIN_ROLE` it only works after a handover to the zero address has waited out the delay. |
+| `beginDefaultAdminTransfer(newAdmin)` | `DEFAULT_ADMIN_ROLE`. Starts a handover of the admin role. There is one admin at a time, and `grantRole` refuses this role. |
+| `acceptDefaultAdminTransfer()` | The new admin. Completes the handover once `defaultAdminDelay()` seconds have passed. |
+| `cancelDefaultAdminTransfer()` | `DEFAULT_ADMIN_ROLE`. Calls a pending handover off. |
+| `defaultAdmin()`, `pendingDefaultAdmin()`, `defaultAdminDelay()` | The admin, a pending handover with the time it can be accepted, and the delay. |
+| `changeDefaultAdminDelay(newDelay)`, `rollbackDefaultAdminDelay()` | `DEFAULT_ADMIN_ROLE`. Changes the delay, itself after a wait. |
 
 | Role constant | Admin |
 | --- | --- |
 | `DEFAULT_ADMIN_ROLE` | Itself |
-| `MASTER_MINTER_ROLE`, `PAUSER_ROLE`, `BLACKLISTER_ROLE`, `WHITELISTER_ROLE`, `UPGRADER_ROLE` | `DEFAULT_ADMIN_ROLE` |
+| `MASTER_MINTER_ROLE`, `PAUSER_ROLE`, `BLACKLISTER_ROLE`, `WHITELISTER_ROLE` | `DEFAULT_ADMIN_ROLE` |
+| `UPGRADER_ROLE` | Itself, so the admin cannot grant it and skip the timelock |
 | `MINTER_ROLE` | `MASTER_MINTER_ROLE` |
 
 Prefer `configureMinter` over `grantRole(MINTER_ROLE, ...)`: a minter granted directly has an allowance of zero.
@@ -166,7 +172,7 @@ Prefer `configureMinter` over `grantRole(MINTER_ROLE, ...)`: a minter granted di
 
 #### `upgradeToAndCall(address newImplementation, bytes data)`
 
-`UPGRADER_ROLE`. Points the proxy at a new implementation and, if `data` is not empty, calls it on the proxy in the same transaction. Use [`scripts/upgrade.ts`](../../scripts/upgrade.ts), which checks the storage layout first.
+`UPGRADER_ROLE`. Points the proxy at a new implementation and, if `data` is not empty, calls it on the proxy in the same transaction. Use [`scripts/upgrade.ts`](../../scripts/upgrade.ts), which checks the storage layout first. In production the role is held by the timelock, so the call is scheduled there and executed after its delay.
 
 ### Events
 
@@ -193,9 +199,9 @@ Lets a holder delegate rate limited spending of their LKRC, or sign a single pay
 
 ### Initialization
 
-#### `initialize(address token_, address admin, address pauser, address upgrader)`
+#### `initialize(address token_, address admin, address pauser, address upgrader, uint48 adminDelay, uint256 executorLimit_, uint64 executorLimitPeriod_)`
 
-Called once through the proxy. Sets the token (the LKRC proxy) and grants the three roles. `EXECUTOR_ROLE` is granted afterwards by the admin. Reverts with `ZeroAddress()` if any address is zero.
+Called once through the proxy. Sets the token (the LKRC proxy), grants the three roles, sets the admin handover delay and the executor limit (see `setExecutorLimit`), and makes `UPGRADER_ROLE` its own admin. `EXECUTOR_ROLE` is granted afterwards by the admin. Reverts with `ZeroAddress()` if any address is zero.
 
 ### Delegations
 
@@ -224,9 +230,9 @@ Moves `amount` of the delegation owner's tokens to `to`. The caller must be the 
 
 `owner` is the holder the caller means to charge. The call reverts with `OwnerMismatch` when the delegation belongs to someone else. Pass the holder from your own records, not the one read back from `getDelegation(id)`.
 
-A non-zero `paymentRef` works once per holder, across all of the holder's delegations and `spendBySig`. Pass `bytes32(0)` to skip that check.
+A non-zero `paymentRef` works once per holder, across all of the holder's delegations and `spendBySig`. Pass `bytes32(0)` to skip that check. A used reference is not proof of payment: confirm an order with `isPaymentRefPaid(owner, paymentRef, to, amount)` or from the `Spent` event.
 
-Checks run in this order: not paused, delegation exists, owner matches, not revoked, caller is the executor, caller is not on the token's blacklist, not expired, `to` is allowed, `amount` is above zero and within `maxPerSpend`, the reference is unused, the amount fits the current window, and finally the token transfer.
+Checks run in this order: not paused, delegation exists, owner matches, not revoked, caller is the executor, caller is not on the token's blacklist, not expired, `to` is allowed, `amount` is above zero and within `maxPerSpend`, the reference is unused, the executor limit has room (platform managed delegations only), the amount fits the current window, and finally the token transfer.
 
 ### Actions by signature
 
@@ -255,33 +261,41 @@ CancelSpend(address owner,bytes32 nonce)
 | Function | Returns |
 | --- | --- |
 | `token()` | The LKRC proxy the spender pulls from |
-| `getDelegation(id)` | The stored delegation. `spentInPeriod` and `periodStart` are as of the last spend. |
+| `getDelegation(id)` | The stored `Delegation`: `owner`, `executor`, `payee`, `validUntil`, `period`, `periodStart`, `revoked`, `maxPerSpend`, `periodLimit`, `spentInPeriod`. `spentInPeriod` and `periodStart` are as of the last spend, so use `spendable` for what is available now. Reverts with `DelegationNotFound(id)` for an unknown id. |
 | `spendable(id)` | Most one `spend` could move now: the smallest of what the limits leave, the holder's allowance and the holder's balance. `0` when revoked, expired or paused. Does not check the token's own pause, blacklist or whitelist. |
 | `isExecutor(id, account)` | Whether `account` may call `spend` on `id` |
-| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already paid a reference, through `spend` or `spendBySig` |
-| `nextDelegationId()` | The id the next delegation will get |
+| `isPaymentRefUsed(owner, paymentRef)` | Whether a holder already used a reference, through `spend` or `spendBySig`. It does not say who was paid or how much. |
+| `isPaymentRefPaid(owner, paymentRef, to, amount)` | Whether the holder paid exactly `amount` to `to` under the reference. Use this to confirm an order. |
+| `executorLimit()` | `(limit, period, available)`: the cap on `EXECUTOR_ROLE` spending per window, the window in seconds, and what can still be spent now. `limit` 0 means no cap. |
+| `nextDelegationId()` | The id the next delegation will get. Every id from 1 below it exists. |
 | `isSpendNonceUsed(owner, nonce)` | Whether a signed payment's nonce was paid or cancelled |
 | `nonces(owner)` | The holder's next nonce for `CreateDelegation` and `RevokeDelegation` messages |
-| `DOMAIN_SEPARATOR()` | The EIP-712 domain separator |
+| `DOMAIN_SEPARATOR()`, `eip712Domain()` | The EIP-712 signing domain |
+| `paused()`, `hasRole(role, account)` | Pause state and roles |
 
 ### Admin
 
 | Function | Role | Effect |
 | --- | --- | --- |
 | `pause()`, `unpause()` | `PAUSER_ROLE` | Stops and restarts `spend` and `spendBySig`. Creating and revoking still work while paused. |
-| `grantRole`, `revokeRole` | `DEFAULT_ADMIN_ROLE` | Manages `EXECUTOR_ROLE`, `PAUSER_ROLE` and `UPGRADER_ROLE` |
+| `grantRole`, `revokeRole` | `DEFAULT_ADMIN_ROLE` | Manages `EXECUTOR_ROLE` and `PAUSER_ROLE`. `UPGRADER_ROLE` is its own admin. The admin role itself moves through `beginDefaultAdminTransfer` and `acceptDefaultAdminTransfer`, as on the token. |
+| `setExecutorLimit(limit, period)` | `DEFAULT_ADMIN_ROLE` | Caps what all `EXECUTOR_ROLE` holders together may spend on platform managed delegations to `limit` wei per `period` seconds, and starts a fresh window. `(0, 0)` removes the cap. A spend beyond it reverts with `ExecutorLimitExceeded(amount, available)`. |
 | `upgradeToAndCall(newImplementation, data)` | `UPGRADER_ROLE` | UUPS upgrade |
 
 ### Events
 
-| Event | Indexed |
-| --- | --- |
-| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | `id`, `owner`, `executor` |
-| `DelegationRevoked(id, owner)` | `id`, `owner` |
-| `Spent(id, owner, to, executor, amount, paymentRef)` | `id`, `owner`, `to` |
-| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `owner`, `to` |
+| Event | When | Indexed |
+| --- | --- | --- |
+| `DelegationCreated(id, owner, executor, payee, maxPerSpend, periodLimit, period, validUntil)` | A delegation was created, by transaction or signature | `id`, `owner`, `executor` |
+| `DelegationRevoked(id, owner)` | A delegation was revoked | `id`, `owner` |
+| `Spent(id, owner, to, executor, amount, paymentRef)` | `spend` moved tokens | `id`, `owner`, `to` |
+| `SpentBySig(owner, to, submitter, amount, paymentRef)` | `spendBySig` moved tokens | `owner`, `to` |
+| `SpendNonceUsed(owner, nonce)` | `spendBySig` paid the payment signed under `nonce` | `owner`, `nonce` |
+| `SpendCanceled(owner, nonce)` | The holder withdrew the payment signed under `nonce` | `owner`, `nonce` |
+| `NonceInvalidated(owner, nonce)` | `invalidateNonce` used up the holder's counter value `nonce` | `owner` |
+| `ExecutorLimitUpdated(limit, period)` | The admin set the executor limit, also at initialization | None |
 
-Plus `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked` and `Upgraded`.
+Plus OpenZeppelin's `Paused`, `Unpaused`, `RoleGranted`, `RoleRevoked`, `Upgraded`, `Initialized` and the admin handover events. A backend can rebuild every delegation from `DelegationCreated` and `DelegationRevoked`, and reconcile payments from `Spent` and `SpentBySig`.
 
 ## Integration tips
 

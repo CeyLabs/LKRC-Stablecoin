@@ -24,6 +24,7 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 | `NotMinter(account)` | `removeMinter` on an account that is not a minter. | Check `isMinter(account)`. |
 | `ZeroAllowanceChange()` | `incrementMinterAllowance` or `decrementMinterAllowance` with an amount of zero. | Pass an amount above zero. |
 | `ZeroAddress()` | `configureMinter` with the zero address, or `initialize` with a zero role holder. | Use valid addresses. |
+| `ZeroValueTransferByThirdParty(caller, from)` | `transferFrom` of zero tokens by someone other than `from`. | Send an amount above zero. Only the holder can make a zero-value transfer. |
 
 ### Blacklist and whitelist management
 
@@ -53,7 +54,7 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 
 | Error | Cause | Resolution |
 | --- | --- | --- |
-| `InvalidLimits()` | `periodLimit == 0` or `maxPerSpend > periodLimit`. | Fix the limits. |
+| `InvalidLimits()` | `periodLimit == 0` or `maxPerSpend > periodLimit` when creating a delegation, or `setExecutorLimit` with a limit and no period, or a period and no limit. | Fix the limits. |
 | `InvalidExpiry()` | `validUntil` is not zero and not in the future. | Use a future time, or `0` for no expiry. |
 | `DelegationNotFound(id)` | No delegation has this id. | Take ids from `DelegationCreated` events. |
 | `NotDelegationOwner(id, caller)` | Someone other than the owner tried to revoke. | Only the owner, or the owner's signature, can revoke. |
@@ -74,7 +75,8 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 | `ZeroAmount()` | `amount` is zero. | Use an amount above zero. |
 | `PerSpendLimitExceeded(id, amount, maxPerSpend)` | `amount` is above the per-spend limit. | Split the payment or use a smaller amount. |
 | `PeriodLimitExceeded(id, amount, available)` | `amount` is more than the current window has left. | Spend up to `available`, or wait for the next window. Check `spendable(id)`. |
-| `PaymentRefAlreadyUsed(owner, paymentRef)` | The holder already paid this reference, through `spend` on any of their delegations or through `spendBySig`. | The payment was already made. Do not retry with a new reference. |
+| `PaymentRefAlreadyUsed(owner, paymentRef)` | The holder already used this reference, through `spend` on any of their delegations or through `spendBySig`. | This alone does not mean the order was paid: a holder can use a reference up with a payment of their own. Check `isPaymentRefPaid(owner, paymentRef, to, amount)`. If it is true, the payment was made and must not be retried. If it is false, treat the order as unpaid and charge it under a new reference. |
+| `ExecutorLimitExceeded(amount, available)` | The spend is on a platform managed delegation and the executor limit has only `available` left in this window. | Spend up to `available`, wait for the next window, or have the admin raise the limit with `setExecutorLimit`. |
 
 A spend can also fail with a token error passed through from `transferFrom`, most often `ERC20InsufficientAllowance`, `ERC20InsufficientBalance`, `AccountNotWhitelisted`, `AccountBlacklisted` or the token's `EnforcedPause`.
 
@@ -92,6 +94,9 @@ A spend can also fail with a token error passed through from `transferFrom`, mos
 | --- | --- | --- |
 | `AccessControlUnauthorizedAccount(account, neededRole)` | The caller lacks the role the function needs. | Call from an account with the role. Check `hasRole(role, account)`. |
 | `AccessControlBadConfirmation()` | `renounceRole` with a confirmation address that is not the caller. | Pass the caller's own address. |
+| `AccessControlEnforcedDefaultAdminRules()` | `grantRole` or `revokeRole` used on `DEFAULT_ADMIN_ROLE`. | Use `beginDefaultAdminTransfer` and `acceptDefaultAdminTransfer`. |
+| `AccessControlEnforcedDefaultAdminDelay(schedule)` | An admin handover accepted, or the admin role renounced, before the delay has passed. | Wait until `schedule`. |
+| `AccessControlInvalidDefaultAdmin(account)` | `acceptDefaultAdminTransfer` called by an account that is not the pending admin. | Call it from the new admin. |
 | `ExpectedPause()` | `unpause()` while not paused. | Nothing to do. |
 | `InvalidInitialization()` | `initialize` called a second time, or on the implementation. | Initialization happens once, through the proxy. |
 | `UUPSUnauthorizedCallContext()` | An upgrade function called on the implementation address. | Call the proxy. |

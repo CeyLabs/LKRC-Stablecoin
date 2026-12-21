@@ -87,8 +87,8 @@ flowchart LR
 
 1. **Proposal.** A new implementation is developed, tested and reviewed.
 2. **Validation.** `scripts/upgrade.ts` checks its storage layout against the deployed implementation and deploys it.
-3. **Approval.** The multisig holding `UPGRADER_ROLE` reviews the implementation address and the call data.
-4. **Execution.** The multisig sends `upgradeToAndCall(newImplementation, data)` to the proxy, after any timelock delay.
+3. **Proposal.** The multisig reviews the implementation address and the call data, and schedules the `upgradeToAndCall` on the timelock, which holds `UPGRADER_ROLE`.
+4. **Wait and execution.** The proposal is public for the timelock's delay, at least 24 hours, and the multisig can cancel it in that time. After the delay the multisig executes it on the timelock, which sends `upgradeToAndCall(newImplementation, data)` to the proxy.
 5. **Verification.** The new implementation is verified on BaseScan and the deployment records are committed.
 
 ## Audit and reserve reporting
