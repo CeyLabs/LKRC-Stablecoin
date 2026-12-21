@@ -166,7 +166,7 @@ describe("LKRCSpender", function () {
       const { alice, executor, merchant } = signers;
       const ref = "0x" + "ab".repeat(32);
 
-      await expect(spender.connect(executor).spend(id, merchant.address, units(40n), ref))
+      await expect(spender.connect(executor).spend(id, signers.alice.address, merchant.address, units(40n), ref))
         .to.emit(spender, "Spent")
         .withArgs(id, alice.address, merchant.address, executor.address, units(40n), ref)
         .and.to.emit(token, "Transfer")
@@ -180,15 +180,60 @@ describe("LKRCSpender", function () {
 
     it("never holds tokens itself", async function () {
       const { spender, spenderAddress, token, units, signers, id } = await withDelegation();
-      await spender.connect(signers.executor).spend(id, signers.merchant.address, units(40n), NO_REF);
+      await spender
+        .connect(signers.executor)
+        .spend(id, signers.alice.address, signers.merchant.address, units(40n), NO_REF);
       expect(await token.balanceOf(spenderAddress)).to.equal(0n);
     });
 
     it("reverts for an unknown delegation", async function () {
       const { spender, signers } = await spenderFixture();
-      await expect(spender.connect(signers.executor).spend(1n, signers.merchant.address, 1n, NO_REF))
+      await expect(
+        spender.connect(signers.executor).spend(1n, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+      )
         .to.be.revertedWithCustomError(spender, "DelegationNotFound")
         .withArgs(1n);
+    });
+
+    describe("owner check", function () {
+      it("reverts when the delegation belongs to someone other than the named owner", async function () {
+        const { spender, token, signers, id } = await withDelegation();
+        const { alice, bob, executor, merchant } = signers;
+        await expect(spender.connect(executor).spend(id, bob.address, merchant.address, 1n, NO_REF))
+          .to.be.revertedWithCustomError(spender, "OwnerMismatch")
+          .withArgs(id, bob.address, alice.address);
+        expect(await token.balanceOf(merchant.address)).to.equal(0n);
+      });
+
+      it("is checked before the delegation's other rules", async function () {
+        const { spender, signers, id } = await withDelegation();
+        const { alice, bob, executor, merchant } = signers;
+        await spender.connect(alice).revokeDelegation(id);
+        await expect(spender.connect(executor).spend(id, bob.address, merchant.address, 1n, NO_REF))
+          .to.be.revertedWithCustomError(spender, "OwnerMismatch")
+          .withArgs(id, bob.address, alice.address);
+      });
+
+      it("does not charge another holder when delegations land in a different order than expected", async function () {
+        const { spender, token, units, signers } = await spenderFixture();
+        const { admin, alice, bob, executor, merchant } = signers;
+        await token.connect(admin).transfer(bob.address, units(1_000n));
+        await token.connect(bob).approve(await spender.getAddress(), units(500n));
+
+        // The caller expects alice's delegation to get this id, but bob's is created first.
+        const expected = await spender.nextDelegationId();
+        await spender.connect(bob).createDelegation(ZERO, ZERO, 0n, units(200n), DAY, 0n);
+        await spender.connect(alice).createDelegation(ZERO, ZERO, 0n, units(200n), DAY, 0n);
+
+        await expect(spender.connect(executor).spend(expected, alice.address, merchant.address, units(50n), NO_REF))
+          .to.be.revertedWithCustomError(spender, "OwnerMismatch")
+          .withArgs(expected, alice.address, bob.address);
+        expect(await token.balanceOf(bob.address)).to.equal(units(1_000n));
+
+        // Alice's real id still works.
+        await spender.connect(executor).spend(expected + 1n, alice.address, merchant.address, units(50n), NO_REF);
+        expect(await token.balanceOf(merchant.address)).to.equal(units(50n));
+      });
     });
 
     describe("who may call", function () {
@@ -199,11 +244,14 @@ describe("LKRCSpender", function () {
         const id = 1n;
 
         for (const caller of [executor, alice]) {
-          await expect(spender.connect(caller).spend(id, merchant.address, 1n, NO_REF))
+          await expect(spender.connect(caller).spend(id, signers.alice.address, merchant.address, 1n, NO_REF))
             .to.be.revertedWithCustomError(spender, "NotExecutor")
             .withArgs(id, caller.address);
         }
-        await expect(spender.connect(bob).spend(id, merchant.address, 1n, NO_REF)).to.emit(spender, "Spent");
+        await expect(spender.connect(bob).spend(id, signers.alice.address, merchant.address, 1n, NO_REF)).to.emit(
+          spender,
+          "Spent",
+        );
         expect(await spender.isExecutor(id, bob.address)).to.equal(true);
         expect(await spender.isExecutor(id, executor.address)).to.equal(false);
       });
@@ -213,44 +261,50 @@ describe("LKRCSpender", function () {
         const { admin, bob, executor, merchant } = signers;
         const role = await spender.EXECUTOR_ROLE();
 
-        await expect(spender.connect(executor).spend(id, merchant.address, 1n, NO_REF)).to.emit(spender, "Spent");
-        await expect(spender.connect(bob).spend(id, merchant.address, 1n, NO_REF))
+        await expect(spender.connect(executor).spend(id, signers.alice.address, merchant.address, 1n, NO_REF)).to.emit(
+          spender,
+          "Spent",
+        );
+        await expect(spender.connect(bob).spend(id, signers.alice.address, merchant.address, 1n, NO_REF))
           .to.be.revertedWithCustomError(spender, "NotExecutor")
           .withArgs(id, bob.address);
 
         // Key rotation: the platform swaps executors without the holder doing anything.
         await spender.connect(admin).revokeRole(role, executor.address);
         await spender.connect(admin).grantRole(role, bob.address);
-        await expect(spender.connect(executor).spend(id, merchant.address, 1n, NO_REF)).to.be.revertedWithCustomError(
+        await expect(
+          spender.connect(executor).spend(id, signers.alice.address, merchant.address, 1n, NO_REF),
+        ).to.be.revertedWithCustomError(spender, "NotExecutor");
+        await expect(spender.connect(bob).spend(id, signers.alice.address, merchant.address, 1n, NO_REF)).to.emit(
           spender,
-          "NotExecutor",
+          "Spent",
         );
-        await expect(spender.connect(bob).spend(id, merchant.address, 1n, NO_REF)).to.emit(spender, "Spent");
       });
     });
 
     describe("recipient", function () {
       it("must be the payee when one is set", async function () {
         const { spender, signers, id } = await withDelegation();
-        await expect(spender.connect(signers.executor).spend(id, signers.bob.address, 1n, NO_REF))
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.bob.address, 1n, NO_REF),
+        )
           .to.be.revertedWithCustomError(spender, "PayeeNotAllowed")
           .withArgs(id, signers.bob.address);
       });
 
       it("is the executor's choice when no payee is set", async function () {
         const { spender, token, signers, id } = await withDelegation({ payee: ZERO });
-        await spender.connect(signers.executor).spend(id, signers.bob.address, 5n, NO_REF);
-        await spender.connect(signers.executor).spend(id, signers.carol.address, 7n, NO_REF);
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.bob.address, 5n, NO_REF);
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.carol.address, 7n, NO_REF);
         expect(await token.balanceOf(signers.bob.address)).to.equal(5n);
         expect(await token.balanceOf(signers.carol.address)).to.equal(7n);
       });
 
       it("cannot be the zero address", async function () {
         const { spender, signers, id } = await withDelegation({ payee: ZERO });
-        await expect(spender.connect(signers.executor).spend(id, ZERO, 1n, NO_REF)).to.be.revertedWithCustomError(
-          spender,
-          "ZeroAddress",
-        );
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, ZERO, 1n, NO_REF),
+        ).to.be.revertedWithCustomError(spender, "ZeroAddress");
       });
     });
 
@@ -258,49 +312,53 @@ describe("LKRCSpender", function () {
       it("rejects a zero amount", async function () {
         const { spender, signers, id } = await withDelegation();
         await expect(
-          spender.connect(signers.executor).spend(id, signers.merchant.address, 0n, NO_REF),
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 0n, NO_REF),
         ).to.be.revertedWithCustomError(spender, "ZeroAmount");
       });
 
       it("enforces the per-spend limit", async function () {
         const { spender, units, signers, id } = await withDelegation();
         const s = spender.connect(signers.executor);
-        await expect(s.spend(id, signers.merchant.address, units(100n) + 1n, NO_REF))
+        await expect(s.spend(id, signers.alice.address, signers.merchant.address, units(100n) + 1n, NO_REF))
           .to.be.revertedWithCustomError(spender, "PerSpendLimitExceeded")
           .withArgs(id, units(100n) + 1n, units(100n));
-        await expect(s.spend(id, signers.merchant.address, units(100n), NO_REF)).to.emit(spender, "Spent");
+        await expect(s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF)).to.emit(
+          spender,
+          "Spent",
+        );
       });
 
       it("treats a zero per-spend limit as no per-spend limit", async function () {
         const { spender, units, signers, id } = await withDelegation({ maxPerSpend: 0n });
         await expect(
-          spender.connect(signers.executor).spend(id, signers.merchant.address, units(200n), NO_REF),
+          spender
+            .connect(signers.executor)
+            .spend(id, signers.alice.address, signers.merchant.address, units(200n), NO_REF),
         ).to.emit(spender, "Spent");
       });
 
       it("enforces the period limit across spends", async function () {
         const { spender, units, signers, id } = await withDelegation();
         const s = spender.connect(signers.executor);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
-        await s.spend(id, signers.merchant.address, units(60n), NO_REF);
-        await expect(s.spend(id, signers.merchant.address, units(41n), NO_REF))
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(60n), NO_REF);
+        await expect(s.spend(id, signers.alice.address, signers.merchant.address, units(41n), NO_REF))
           .to.be.revertedWithCustomError(spender, "PeriodLimitExceeded")
           .withArgs(id, units(41n), units(40n));
-        await s.spend(id, signers.merchant.address, units(40n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(40n), NO_REF);
       });
 
       it("starts a fresh window once the period has passed", async function () {
         const { spender, units, signers, id } = await withDelegation();
         const s = spender.connect(signers.executor);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
-        await expect(s.spend(id, signers.merchant.address, 1n, NO_REF)).to.be.revertedWithCustomError(
-          spender,
-          "PeriodLimitExceeded",
-        );
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
+        await expect(
+          s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        ).to.be.revertedWithCustomError(spender, "PeriodLimitExceeded");
 
         await increaseTime(DAY);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
         expect((await spender.getDelegation(id)).spentInPeriod).to.equal(units(100n));
       });
 
@@ -311,25 +369,24 @@ describe("LKRCSpender", function () {
 
         // Idle for 3.5 periods, then spend: the window is the 4th one, not one starting now.
         await increaseTime((7n * DAY) / 2n);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
         expect((await spender.getDelegation(id)).periodStart).to.equal(created + 3n * DAY);
 
         // Half a period later the next window opens and the limit is fresh again.
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
         await increaseTime(DAY / 2n);
-        await s.spend(id, signers.merchant.address, units(100n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
         expect((await spender.getDelegation(id)).periodStart).to.equal(created + 4n * DAY);
       });
 
       it("makes the period limit a lifetime cap when the period is zero", async function () {
         const { spender, units, signers, id } = await withDelegation({ period: 0n, maxPerSpend: 0n });
         const s = spender.connect(signers.executor);
-        await s.spend(id, signers.merchant.address, units(200n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(200n), NO_REF);
         await increaseTime(365n * DAY);
-        await expect(s.spend(id, signers.merchant.address, 1n, NO_REF)).to.be.revertedWithCustomError(
-          spender,
-          "PeriodLimitExceeded",
-        );
+        await expect(
+          s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        ).to.be.revertedWithCustomError(spender, "PeriodLimitExceeded");
       });
 
       it("is capped by the token allowance, and a failed spend uses none of the limit", async function () {
@@ -337,18 +394,20 @@ describe("LKRCSpender", function () {
         await token.connect(signers.alice).approve(spenderAddress, units(30n));
         const s = spender.connect(signers.executor);
 
-        await expect(s.spend(id, signers.merchant.address, units(31n), NO_REF))
+        await expect(s.spend(id, signers.alice.address, signers.merchant.address, units(31n), NO_REF))
           .to.be.revertedWithCustomError(token, "ERC20InsufficientAllowance")
           .withArgs(spenderAddress, units(30n), units(31n));
         expect((await spender.getDelegation(id)).spentInPeriod).to.equal(0n);
-        await s.spend(id, signers.merchant.address, units(30n), NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, units(30n), NO_REF);
       });
 
       it("is capped by the owner's balance", async function () {
         const { spender, token, units, signers, id } = await withDelegation();
         await token.connect(signers.alice).transfer(signers.bob.address, units(990n));
         await expect(
-          spender.connect(signers.executor).spend(id, signers.merchant.address, units(11n), NO_REF),
+          spender
+            .connect(signers.executor)
+            .spend(id, signers.alice.address, signers.merchant.address, units(11n), NO_REF),
         ).to.be.revertedWithCustomError(token, "ERC20InsufficientBalance");
       });
     });
@@ -360,11 +419,12 @@ describe("LKRCSpender", function () {
         const { networkHelpers } = await connectionPromise;
 
         await networkHelpers.time.setNextBlockTimestamp(validUntil);
-        await expect(spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF)).to.emit(
-          spender,
-          "Spent",
-        );
-        await expect(spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF))
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        ).to.emit(spender, "Spent");
+        await expect(
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+        )
           .to.be.revertedWithCustomError(spender, "DelegationExpired")
           .withArgs(id);
       });
@@ -376,9 +436,9 @@ describe("LKRCSpender", function () {
         const ref = "0x" + "01".repeat(32);
         const s = spender.connect(signers.executor);
         expect(await spender.isPaymentRefUsed(id, ref)).to.equal(false);
-        await s.spend(id, signers.merchant.address, 1n, ref);
+        await s.spend(id, signers.alice.address, signers.merchant.address, 1n, ref);
         expect(await spender.isPaymentRefUsed(id, ref)).to.equal(true);
-        await expect(s.spend(id, signers.merchant.address, 1n, ref))
+        await expect(s.spend(id, signers.alice.address, signers.merchant.address, 1n, ref))
           .to.be.revertedWithCustomError(spender, "PaymentRefAlreadyUsed")
           .withArgs(id, ref);
       });
@@ -386,8 +446,8 @@ describe("LKRCSpender", function () {
       it("allows the zero reference any number of times", async function () {
         const { spender, signers, id } = await withDelegation();
         const s = spender.connect(signers.executor);
-        await s.spend(id, signers.merchant.address, 1n, NO_REF);
-        await s.spend(id, signers.merchant.address, 1n, NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
+        await s.spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF);
         expect(await spender.isPaymentRefUsed(id, NO_REF)).to.equal(false);
       });
 
@@ -397,18 +457,19 @@ describe("LKRCSpender", function () {
           .connect(signers.alice)
           .createDelegation(signers.executor.address, signers.merchant.address, 0n, 10n, 0n, 0n);
         const ref = "0x" + "02".repeat(32);
-        await spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, ref);
-        await expect(spender.connect(signers.executor).spend(2n, signers.merchant.address, 1n, ref)).to.emit(
-          spender,
-          "Spent",
-        );
+        await spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, ref);
+        await expect(
+          spender.connect(signers.executor).spend(2n, signers.alice.address, signers.merchant.address, 1n, ref),
+        ).to.emit(spender, "Spent");
       });
 
       it("does not burn a reference on a spend that fails", async function () {
         const { spender, units, signers, id } = await withDelegation();
         const ref = "0x" + "03".repeat(32);
         await expect(
-          spender.connect(signers.executor).spend(id, signers.merchant.address, units(201n), ref),
+          spender
+            .connect(signers.executor)
+            .spend(id, signers.alice.address, signers.merchant.address, units(201n), ref),
         ).to.be.revertedWithCustomError(spender, "PerSpendLimitExceeded");
         expect(await spender.isPaymentRefUsed(id, ref)).to.equal(false);
       });
@@ -419,7 +480,7 @@ describe("LKRCSpender", function () {
         const { spender, token, signers, id } = await withDelegation();
         await token.connect(signers.pauser).pause();
         await expect(
-          spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF),
+          spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
         ).to.be.revertedWithCustomError(token, "EnforcedPause");
       });
 
@@ -427,7 +488,9 @@ describe("LKRCSpender", function () {
         const { spender, spenderAddress, token, signers, id } = await withDelegation();
         for (const account of [signers.alice.address, signers.merchant.address, spenderAddress]) {
           await token.connect(signers.blacklister).addToBlacklist(account);
-          await expect(spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF))
+          await expect(
+            spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+          )
             .to.be.revertedWithCustomError(token, "AccountBlacklisted")
             .withArgs(account);
           await token.connect(signers.blacklister).removeFromBlacklist(account);
@@ -443,7 +506,9 @@ describe("LKRCSpender", function () {
         .to.emit(spender, "DelegationRevoked")
         .withArgs(id, signers.alice.address);
       expect((await spender.getDelegation(id)).revoked).to.equal(true);
-      await expect(spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF))
+      await expect(
+        spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+      )
         .to.be.revertedWithCustomError(spender, "DelegationIsRevoked")
         .withArgs(id);
       await expect(spender.connect(signers.alice).revokeDelegation(id)).to.be.revertedWithCustomError(
@@ -480,13 +545,12 @@ describe("LKRCSpender", function () {
       const { spender, signers, id } = await withDelegation();
       await spender.connect(signers.pauser).pause();
       await expect(
-        spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF),
+        spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
       ).to.be.revertedWithCustomError(spender, "EnforcedPause");
       await spender.connect(signers.pauser).unpause();
-      await expect(spender.connect(signers.executor).spend(id, signers.merchant.address, 1n, NO_REF)).to.emit(
-        spender,
-        "Spent",
-      );
+      await expect(
+        spender.connect(signers.executor).spend(id, signers.alice.address, signers.merchant.address, 1n, NO_REF),
+      ).to.emit(spender, "Spent");
     });
 
     it("can only be toggled by PAUSER_ROLE", async function () {
@@ -509,8 +573,8 @@ describe("LKRCSpender", function () {
       const s = spender.connect(signers.executor);
 
       expect(await spender.spendable(id)).to.equal(units(100n)); // per-spend limit
-      await s.spend(id, signers.merchant.address, units(100n), NO_REF);
-      await s.spend(id, signers.merchant.address, units(70n), NO_REF);
+      await s.spend(id, signers.alice.address, signers.merchant.address, units(100n), NO_REF);
+      await s.spend(id, signers.alice.address, signers.merchant.address, units(70n), NO_REF);
       expect(await spender.spendable(id)).to.equal(units(30n)); // left in the window
 
       await increaseTime(DAY);
@@ -561,7 +625,9 @@ describe("LKRCSpender", function () {
 
     it("keeps delegations and spent amounts across an upgrade", async function () {
       const { ethers, spender, units, signers, id } = await withDelegation();
-      await spender.connect(signers.executor).spend(id, signers.merchant.address, units(50n), NO_REF);
+      await spender
+        .connect(signers.executor)
+        .spend(id, signers.alice.address, signers.merchant.address, units(50n), NO_REF);
       const impl = await (await ethers.getContractFactory("LKRCSpender")).deploy();
       await spender.connect(signers.upgrader).upgradeToAndCall(await impl.getAddress(), "0x");
 
