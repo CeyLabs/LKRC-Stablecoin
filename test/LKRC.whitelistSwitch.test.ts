@@ -100,14 +100,21 @@ describe("LKRC whitelist switch", function () {
     );
   });
 
-  it("keeps mints working either way", async function () {
+  it("applies to the recipient of a mint only while it is on", async function () {
     const { token, signers } = await switchFixture();
     const { admin, minter, outsider } = signers;
 
-    await token.connect(minter).mint(outsider.address, units(3n));
+    await expect(token.connect(minter).mint(outsider.address, units(3n)))
+      .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
+      .withArgs(outsider.address);
     await token.connect(admin).setWhitelistEnabled(false);
     await token.connect(minter).mint(outsider.address, units(3n));
-    expect(await token.balanceOf(outsider.address)).to.equal(units(6n));
+    expect(await token.balanceOf(outsider.address)).to.equal(units(3n));
+
+    await token.connect(admin).setWhitelistEnabled(true);
+    await expect(token.connect(minter).mint(outsider.address, units(3n)))
+      .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
+      .withArgs(outsider.address);
   });
 
   it("keeps the switch across a later upgrade to the same implementation", async function () {
