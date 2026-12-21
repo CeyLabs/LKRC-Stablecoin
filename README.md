@@ -49,6 +49,7 @@ The admin holds no other role by default, so it cannot mint, whitelist or upgrad
 Each minter may only mint up to an allowance set by `MASTER_MINTER_ROLE`, the same model as USDC's `masterMinter`. There are no minters after deployment.
 
 - `configureMinter(minter, amount)` gives `minter` the `MINTER_ROLE` if it does not have it yet and sets its allowance to `amount` wei. It replaces the allowance rather than adding to it. Emits `MinterConfigured(minter, amount)`.
+- `incrementMinterAllowance(minter, amount)` adds `amount` wei to what an existing minter may still mint, and `decrementMinterAllowance(minter, amount)` takes it off, stopping at zero. Use these to change a minter's allowance. `configureMinter` replaces the allowance, so a minter that mints just before a reduction lands could mint the old allowance and then the new one. After a decrement it can never have minted more than it was already allowed. They emit `MinterAllowanceIncremented(minter, increment, newAllowance)` and `MinterAllowanceDecremented(minter, decrement, newAllowance)`, and revert with `NotMinter(account)` for an account that is not a minter and `ZeroAllowanceChange()` for an amount of zero. To stop a minter that is not trusted, use `removeMinter` or the blacklist, since no call can take back an allowance before the minter uses it.
 - `removeMinter(minter)` takes the role away and clears the allowance. Emits `MinterRemoved(minter)`, and reverts with `NotMinter(account)` for an account that is not a minter.
 - `minterAllowance(minter)` reads what is left and `isMinter(account)` reads the role.
 - Every `mint` uses up that much of the caller's allowance. A mint above it reverts with `MinterAllowanceExceeded(minter, allowance, amount)`. Burning does not give the allowance back.
@@ -347,7 +348,7 @@ The tests in [`test/`](test) are split by area:
 - `LKRC.access.test.ts`: initialization, role management, and every privileged function against every other caller.
 - `LKRC.compliance.test.ts`: pause, blacklist and `destroyBlackFunds`, and how they interact.
 - `LKRC.whitelist.test.ts` and `LKRC.whitelistSwitch.test.ts`: the transfer whitelist and the admin's switch.
-- `LKRC.minterAllowance.test.ts`: `configureMinter`, `removeMinter`, and how mints use up each minter's allowance.
+- `LKRC.minterAllowance.test.ts`: `configureMinter`, `incrementMinterAllowance`, `decrementMinterAllowance`, `removeMinter`, and how mints use up each minter's allowance.
 - `LKRC.permit.test.ts`: EIP-2612 permits.
 - `LKRC.authorization.test.ts`: EIP-3009 transfers, receives and cancels, their time window and nonces, and how pause, blacklist and whitelist apply.
 - `LKRC.bytesSignatures.test.ts`: the `bytes signature` forms of `permit` and EIP-3009, with ordinary wallets and with smart accounts whose signatures are 65 and 130 bytes.

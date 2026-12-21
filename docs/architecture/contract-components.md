@@ -134,6 +134,7 @@ Token events:
 | `Transfer(from, to, value)` | Tokens move. A mint has `from == address(0)`, a burn has `to == address(0)`. |
 | `Approval(owner, spender, value)` | An allowance is set by `approve` or `permit` |
 | `MinterConfigured(minter, minterAllowedAmount)` | The master minter adds a minter or sets its allowance |
+| `MinterAllowanceIncremented(minter, increment, newAllowance)`, `MinterAllowanceDecremented(minter, decrement, newAllowance)` | The master minter raises or lowers a minter's allowance |
 | `MinterRemoved(oldMinter)` | A minter loses `MINTER_ROLE` |
 | `AddedToBlacklist(account)`, `RemovedFromBlacklist(account)` | The blacklist changes |
 | `DestroyedBlackFunds(blackListedUser, balance)` | A blacklisted balance is burned |

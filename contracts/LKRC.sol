@@ -83,6 +83,11 @@ contract LKRC is
     event MinterConfigured(address indexed minter, uint256 minterAllowedAmount);
     /// @notice Emitted when a minter loses MINTER_ROLE, by `removeMinter` or any other route.
     event MinterRemoved(address indexed oldMinter);
+    /// @param increment Wei added. @param newAllowance Wei the minter may mint afterwards.
+    event MinterAllowanceIncremented(address indexed minter, uint256 increment, uint256 newAllowance);
+    /// @param decrement Wei actually taken off, which is less than asked when the allowance was
+    /// smaller. @param newAllowance Wei the minter may mint afterwards.
+    event MinterAllowanceDecremented(address indexed minter, uint256 decrement, uint256 newAllowance);
     /// @notice Emitted when an EIP-3009 authorization is used for a transfer.
     event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce);
     /// @notice Emitted when the holder cancels an EIP-3009 authorization before it is used.
@@ -97,6 +102,7 @@ contract LKRC is
     error WhitelistEnabledUnchanged(bool enabled);
     error MinterAllowanceExceeded(address minter, uint256 allowance, uint256 amount);
     error NotMinter(address account);
+    error ZeroAllowanceChange();
     error AuthorizationNotYetValid(uint256 validAfter);
     error AuthorizationExpired(uint256 validBefore);
     error AuthorizationAlreadyUsed(address authorizer, bytes32 nonce);
@@ -194,12 +200,40 @@ contract LKRC is
     // ------------------------------------------------------------------
 
     /// @notice Makes `minter` a minter, if it is not one yet, and sets the wei it may mint to
-    /// `minterAllowedAmount`. This replaces the allowance rather than adding to it.
+    /// `minterAllowedAmount`. This replaces the allowance rather than adding to it. To change an
+    /// existing minter's allowance, prefer `incrementMinterAllowance` and `decrementMinterAllowance`.
     function configureMinter(address minter, uint256 minterAllowedAmount) external onlyRole(MASTER_MINTER_ROLE) {
         if (minter == address(0)) revert ZeroAddress();
         _grantRole(MINTER_ROLE, minter);
         _getLKRCStorage().minterAllowance[minter] = minterAllowedAmount;
         emit MinterConfigured(minter, minterAllowedAmount);
+    }
+
+    /// @notice Adds `increment` wei to what `minter` may still mint. Unlike `configureMinter`
+    /// it cannot overwrite an allowance the caller did not know about.
+    function incrementMinterAllowance(address minter, uint256 increment) external onlyRole(MASTER_MINTER_ROLE) {
+        if (increment == 0) revert ZeroAllowanceChange();
+        if (!hasRole(MINTER_ROLE, minter)) revert NotMinter(minter);
+        LKRCStorage storage $ = _getLKRCStorage();
+        uint256 newAllowance = $.minterAllowance[minter] + increment;
+        $.minterAllowance[minter] = newAllowance;
+        emit MinterAllowanceIncremented(minter, increment, newAllowance);
+    }
+
+    /// @notice Takes `decrement` wei off what `minter` may still mint, stopping at zero.
+    /// @dev Use this, not `configureMinter`, to lower an allowance. `configureMinter` replaces
+    /// the allowance, so a minter that mints just before it lands can mint the old allowance and
+    /// then the new one. After a decrement the minter can never have minted more than it was
+    /// already allowed. To stop a minter that is not trusted, use `removeMinter` or the blacklist.
+    function decrementMinterAllowance(address minter, uint256 decrement) external onlyRole(MASTER_MINTER_ROLE) {
+        if (decrement == 0) revert ZeroAllowanceChange();
+        if (!hasRole(MINTER_ROLE, minter)) revert NotMinter(minter);
+        LKRCStorage storage $ = _getLKRCStorage();
+        uint256 allowance = $.minterAllowance[minter];
+        uint256 taken = decrement > allowance ? allowance : decrement;
+        uint256 newAllowance = allowance - taken;
+        $.minterAllowance[minter] = newAllowance;
+        emit MinterAllowanceDecremented(minter, taken, newAllowance);
     }
 
     /// @notice Takes MINTER_ROLE away from `minter` and clears its allowance.

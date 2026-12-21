@@ -39,7 +39,7 @@ LKRC                               LKRCSpender
 | Role | Can do | Role admin |
 | --- | --- | --- |
 | `DEFAULT_ADMIN_ROLE` | Grant and revoke every role except `MINTER_ROLE`, switch the whitelist on and off | Itself |
-| `MASTER_MINTER_ROLE` | `configureMinter`, `removeMinter` | `DEFAULT_ADMIN_ROLE` |
+| `MASTER_MINTER_ROLE` | `configureMinter`, `incrementMinterAllowance`, `decrementMinterAllowance`, `removeMinter` | `DEFAULT_ADMIN_ROLE` |
 | `MINTER_ROLE` | `mint` up to its allowance, `burn` its own balance | `MASTER_MINTER_ROLE` |
 | `PAUSER_ROLE` | `pause`, `unpause` | `DEFAULT_ADMIN_ROLE` |
 | `BLACKLISTER_ROLE` | Manage the blacklist, `destroyBlackFunds` | `DEFAULT_ADMIN_ROLE` |
@@ -79,7 +79,7 @@ LKRC                               LKRCSpender
 
 - [ ] `mint` cannot exceed the caller's minter allowance, and the allowance is reduced before the mint.
 - [ ] Losing `MINTER_ROLE` by any route (`removeMinter`, `revokeRole`, `renounceRole`) clears the allowance.
-- [ ] `configureMinter` replaces the allowance. A reduction can be front-run by the minter, so reduce by removing the minter first.
+- [ ] `configureMinter` replaces the allowance, so a reduction made with it can be front-run by the minter. `decrementMinterAllowance` lowers it without that race and stops at zero, and `incrementMinterAllowance` raises it. Both refuse an account that is not a minter.
 - [ ] `mint` applies the recipient rules the README states for the blacklist and the whitelist.
 - [ ] `mint` refuses a blacklisted minter.
 - [ ] `burn` only burns the caller's own balance.

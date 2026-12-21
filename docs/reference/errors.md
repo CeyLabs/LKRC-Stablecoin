@@ -20,8 +20,9 @@ Both contracts revert with custom errors, not revert strings. This page lists ea
 
 | Error | Cause | Resolution |
 | --- | --- | --- |
-| `MinterAllowanceExceeded(minter, allowance, amount)` | `mint` for more than the minter's remaining allowance. | `MASTER_MINTER_ROLE` raises it with `configureMinter`. Check `minterAllowance(minter)`. |
+| `MinterAllowanceExceeded(minter, allowance, amount)` | `mint` for more than the minter's remaining allowance. | `MASTER_MINTER_ROLE` raises it with `incrementMinterAllowance`. Check `minterAllowance(minter)`. |
 | `NotMinter(account)` | `removeMinter` on an account that is not a minter. | Check `isMinter(account)`. |
+| `ZeroAllowanceChange()` | `incrementMinterAllowance` or `decrementMinterAllowance` with an amount of zero. | Pass an amount above zero. |
 | `ZeroAddress()` | `configureMinter` with the zero address, or `initialize` with a zero role holder. | Use valid addresses. |
 
 ### Blacklist and whitelist management

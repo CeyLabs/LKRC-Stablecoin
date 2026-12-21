@@ -71,7 +71,7 @@ The [README](../README.md) is the most detailed reference for behaviour, deploym
 | Area | Functions |
 | --- | --- |
 | Token operations | `transfer`, `transferFrom`, `approve`, `balanceOf` |
-| Minting | `mint`, `burn`, `configureMinter`, `removeMinter` |
+| Minting | `mint`, `burn`, `configureMinter`, `incrementMinterAllowance`, `decrementMinterAllowance`, `removeMinter` |
 | Pause | `pause`, `unpause` |
 | Blacklist | `addToBlacklist`, `removeFromBlacklist`, their batch versions, `destroyBlackFunds` |
 | Whitelist | `addToWhitelist`, `removeFromWhitelist`, their batch versions, `setWhitelistEnabled` |

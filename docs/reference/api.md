@@ -50,6 +50,16 @@ Reverts when `amount` exceeds the allowance (`MinterAllowanceExceeded`), when th
 
 `MASTER_MINTER_ROLE`. Grants `MINTER_ROLE` to `minter` if it does not hold it, and sets its allowance to `minterAllowedAmount`. This replaces the allowance, it does not add to it. Emits `MinterConfigured`.
 
+#### `incrementMinterAllowance(address minter, uint256 increment)`
+
+`MASTER_MINTER_ROLE`. Adds `increment` wei to what `minter` may still mint. Reverts with `NotMinter` if the account is not a minter and with `ZeroAllowanceChange` for zero. Emits `MinterAllowanceIncremented`.
+
+#### `decrementMinterAllowance(address minter, uint256 decrement)`
+
+`MASTER_MINTER_ROLE`. Takes `decrement` wei off what `minter` may still mint, stopping at zero. Reverts with `NotMinter` if the account is not a minter and with `ZeroAllowanceChange` for zero. Emits `MinterAllowanceDecremented` with the amount actually taken off.
+
+Use this to lower an allowance. `configureMinter` replaces it, so a minter that mints just before the change lands can mint the old allowance and then the new one.
+
 #### `removeMinter(address minter)`
 
 `MASTER_MINTER_ROLE`. Revokes `MINTER_ROLE` and clears the allowance. Reverts with `NotMinter` if the account is not a minter. Emits `MinterRemoved`.
@@ -165,6 +175,8 @@ Prefer `configureMinter` over `grantRole(MINTER_ROLE, ...)`: a minter granted di
 | `Transfer(from, to, value)` | `from`, `to` |
 | `Approval(owner, spender, value)` | `owner`, `spender` |
 | `MinterConfigured(minter, minterAllowedAmount)` | `minter` |
+| `MinterAllowanceIncremented(minter, increment, newAllowance)` | `minter` |
+| `MinterAllowanceDecremented(minter, decrement, newAllowance)` | `minter` |
 | `MinterRemoved(oldMinter)` | `oldMinter` |
 | `AddedToBlacklist(account)`, `RemovedFromBlacklist(account)` | `account` |
 | `DestroyedBlackFunds(blackListedUser, balance)` | `blackListedUser` |
