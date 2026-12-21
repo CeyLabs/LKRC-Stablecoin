@@ -162,8 +162,11 @@ contract LKRC is
     // ------------------------------------------------------------------
 
     /// @notice Mints `amount` (in wei) to `to` and takes it off the caller's minter allowance.
+    /// While the whitelist is on, `to` must be whitelisted, so new tokens only ever reach an
+    /// account that can move them.
     function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
         LKRCStorage storage $ = _getLKRCStorage();
+        if (!$.whitelistDisabled && !$.whitelisted[to]) revert AccountNotWhitelisted(to);
         address minter = _msgSender();
         uint256 allowance = $.minterAllowance[minter];
         if (amount > allowance) revert MinterAllowanceExceeded(minter, allowance, amount);
@@ -319,9 +322,9 @@ contract LKRC is
     }
 
     /// @notice Switches the transfer whitelist on or off. Only DEFAULT_ADMIN_ROLE may call it.
-    /// While it is off, any two accounts may transfer to each other; pause and blacklist still
-    /// apply. The list itself is kept and WHITELISTER_ROLE can keep editing it, so switching it
-    /// back on restores the same rule.
+    /// While it is off, any two accounts may transfer to each other and minters may mint to any
+    /// account; pause and blacklist still apply. The list itself is kept and WHITELISTER_ROLE can
+    /// keep editing it, so switching it back on restores the same rule.
     function setWhitelistEnabled(bool enabled) external onlyRole(DEFAULT_ADMIN_ROLE) {
         LKRCStorage storage $ = _getLKRCStorage();
         if ($.whitelistDisabled != enabled) revert WhitelistEnabledUnchanged(enabled);
@@ -329,7 +332,8 @@ contract LKRC is
         emit WhitelistEnabledUpdated(enabled);
     }
 
-    /// @notice Whether transfers need both sides on the whitelist. True after deployment.
+    /// @notice Whether transfers need both sides on the whitelist, and mints a whitelisted
+    /// recipient. True after deployment.
     function isWhitelistEnabled() external view returns (bool) {
         return !_getLKRCStorage().whitelistDisabled;
     }
@@ -438,7 +442,9 @@ contract LKRC is
     /// - Transfers need the sender, the recipient and the caller (the spender in `transferFrom`,
     ///   the submitter of an authorization) to be off the blacklist, and, while the whitelist is
     ///   on, the sender and the recipient to be on it.
-    /// - Mints need the recipient to be off the blacklist. They skip the whitelist.
+    /// - Mints need the recipient to be off the blacklist. The whitelist is not checked here:
+    ///   `mint` checks it for the recipient, and the initial supply minted in `initialize` goes
+    ///   to the admin before any account can be whitelisted.
     /// - Burns skip both lists so `destroyBlackFunds` can wipe a blacklisted balance.
     function _update(address from, address to, uint256 value) internal virtual override whenNotPaused {
         if (to != address(0)) {

@@ -86,12 +86,38 @@ describe("LKRC transfer whitelist", function () {
       );
     });
 
-    it("do not limit mints, burns or destroyBlackFunds", async function () {
+    it("block a mint to an account that is not whitelisted", async function () {
+      const { token, asWhitelister, signers } = await whitelistFixture();
+      const { bob, minter } = signers;
+
+      await expect(token.connect(minter).mint(bob.address, 7n))
+        .to.be.revertedWithCustomError(token, "AccountNotWhitelisted")
+        .withArgs(bob.address);
+      // A refused mint does not use up the minter's allowance.
+      const allowance = await token.minterAllowance(minter.address);
+
+      await asWhitelister.addToWhitelist(bob.address);
+      await token.connect(minter).mint(bob.address, 7n);
+      expect(await token.balanceOf(bob.address)).to.equal(7n);
+      expect(await token.minterAllowance(minter.address)).to.equal(allowance - 7n);
+    });
+
+    it("do not need the minter itself to be whitelisted", async function () {
       const { token, signers } = await whitelistFixture();
+      const { alice, minter } = signers;
+      expect(await token.isWhitelisted(minter.address)).to.equal(false);
+      await token.connect(minter).mint(alice.address, 5n);
+    });
+
+    it("do not limit burns or destroyBlackFunds", async function () {
+      const { token, asWhitelister, signers } = await whitelistFixture();
       const { bob, minter, blacklister } = signers;
 
+      // Mint while listed, then take both accounts off the list again.
+      await asWhitelister.addToWhitelistBatch([bob.address, minter.address]);
       await token.connect(minter).mint(bob.address, 7n);
       await token.connect(minter).mint(minter.address, 3n);
+      await asWhitelister.removeFromWhitelistBatch([bob.address, minter.address]);
       await token.connect(minter).burn(3n);
       await token.connect(blacklister).addToBlacklist(bob.address);
       await expect(token.connect(blacklister).destroyBlackFunds(bob.address))
