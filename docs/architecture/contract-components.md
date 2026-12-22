@@ -16,12 +16,12 @@ graph TD
     LKRC --> ERC20Upgradeable
     LKRC --> ERC20PermitUpgradeable
     LKRC --> PausableUpgradeable
-    LKRC --> AccessControlUpgradeable
+    LKRC --> AccessControlDefaultAdminRulesUpgradeable
     LKRC --> UUPSUpgradeable
 
     Spender[LKRCSpender]
     Spender --> I2[Initializable]
-    Spender --> A2[AccessControlUpgradeable]
+    Spender --> A2[AccessControlDefaultAdminRulesUpgradeable]
     Spender --> P2[PausableUpgradeable]
     Spender --> EIP712Upgradeable
     Spender --> NoncesUpgradeable
@@ -48,14 +48,18 @@ graph LR
     Relayer[Relayer]
     Minter[Minter]
     Compliance[Blacklister and whitelister]
-    Admin[Admin and upgrader multisig]
+    Admin[Admin multisig]
+    Timelock[LKRCTimelock]
     Token[LKRC proxy]
     Spender[LKRCSpender proxy]
 
     Minter -->|mint, burn| Token
     Compliance -->|blacklist, whitelist, destroyBlackFunds| Token
-    Admin -->|roles, upgrades, whitelist switch| Token
-    Admin -->|roles, upgrades| Spender
+    Admin -->|roles, whitelist switch| Token
+    Admin -->|roles, executor limit| Spender
+    Admin -->|proposes upgrades| Timelock
+    Timelock -->|upgrades after delay| Token
+    Timelock -->|upgrades after delay| Spender
     Holder -->|transfer, approve| Token
     Holder -->|createDelegation, revokeDelegation| Spender
     Relayer -->|permit, EIP-3009, signed delegations and payments| Token

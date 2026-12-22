@@ -35,9 +35,59 @@ LKRC links Sri Lankan banking with public blockchains. It gives businesses and u
 4. **Minting**: a minter mints the matching amount of LKRC, using up that much of its allowance. Tokens can only be minted to a whitelisted wallet.
 5. **Redemption**: to redeem, tokens are returned to a minter and burned, and the LKR is paid out from the reserves.
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Merchant
+    participant B as LKR reserve account
+    participant I as Issuer operations
+    participant T as LKRC token
+    Note over M,T: Issuance
+    M->>B: Deposit LKR
+    B-->>I: Deposit confirmed
+    I->>T: mint(merchant, amount) by a minter
+    Note over T: Checks pause, lists and allowance
+    T-->>M: LKRC credited
+    Note over M,T: Redemption
+    M->>T: transfer(minter, amount)
+    I->>T: burn(amount)
+    I->>B: Release LKR
+    B-->>M: LKR paid out
+```
+
 ## Smart Contract Design
 
-LKRC is made of three contracts, each behind its own proxy where upgradeable.
+LKRC is made of three contracts. The token and the spender each sit behind their own upgradeable proxy, and the timelock controls upgrades to both.
+
+```mermaid
+graph TD
+    subgraph Gov["Governance (multisigs)"]
+        Admin["Admin"]
+        Ops["Master minter, pauser, compliance"]
+    end
+    TL["LKRCTimelock (24h delay)"]
+    Minter["Minters"]
+    subgraph Contracts["On chain"]
+        Token["LKRC token"]
+        Spender["LKRCSpender"]
+    end
+    subgraph Users["Users and services"]
+        Holder["Token holders"]
+        Relayer["Relayer"]
+        Backend["Payments backend"]
+    end
+
+    Admin -->|"proposes upgrades"| TL
+    TL -->|"upgrades after delay"| Contracts
+    Admin -->|"roles, settings"| Contracts
+    Ops -->|"allowances"| Minter
+    Ops -->|"pause, blacklist, whitelist"| Contracts
+    Minter -->|"mint, burn"| Token
+    Spender -->|"transferFrom"| Token
+    Holder -->|"transfer, approve, delegate"| Contracts
+    Relayer -->|"signed permits and payments"| Contracts
+    Backend -->|"spend"| Spender
+```
 
 ### LKRC token
 - **Separate roles instead of one owner**: admin, master minter, minter, pauser, blacklister, whitelister and upgrader are distinct roles, so no single key controls everything. In production, each sensitive role is meant to be held by a multisig (such as a Safe).
@@ -55,9 +105,46 @@ LKRC is made of three contracts, each behind its own proxy where upgradeable.
 - An executor limit caps how much the backend's keys can move in total per window, limiting the damage if one is stolen.
 - The spender never holds funds: every payment still goes through the token's pause, blacklist and whitelist rules.
 
+Every delegated payment has to pass each of these checks, so the holder's own allowance is always the hard ceiling:
+
+```mermaid
+flowchart TD
+    A["Backend calls spend(id, holder, to, amount)"] --> B{"Spender paused?"}
+    B -->|Yes| X["Rejected"]
+    B -->|No| C{"Delegation active, not revoked or expired?"}
+    C -->|No| X
+    C -->|Yes| D{"Right executor and payee?"}
+    D -->|No| X
+    D -->|Yes| E{"Within per-payment and per-window caps?"}
+    E -->|No| X
+    E -->|Yes| F{"If platform-managed: within the executor limit?"}
+    F -->|No| X
+    F -->|Yes| G["Token transferFrom(holder, to, amount)"]
+    G --> H{"Holder allowance, pause, blacklist, whitelist OK?"}
+    H -->|No| X
+    H -->|Yes| OK["Payment made"]
+```
+
 ### LKRCTimelock (upgrade delay)
 - Holds the upgrade role on both the token and the spender. Not even the admin can grant that role.
 - Every upgrade must be scheduled publicly and wait at least 24 hours before it can be carried out, and it can be cancelled during that time.
+
+```mermaid
+sequenceDiagram
+    participant S as Admin multisig (proposer)
+    participant TL as LKRCTimelock
+    participant P as Token or spender proxy
+    participant U as Holders and public
+    S->>TL: schedule(upgrade)
+    TL-->>U: Upgrade visible on chain
+    Note over TL: Waits at least 24 hours
+    alt Problem found
+        S->>TL: cancel(upgrade)
+    else Delay passed
+        TL->>P: upgradeToAndCall(new implementation)
+        Note over P: Balances and settings kept
+    end
+```
 
 ### Admin safeguards
 - The admin role is handed over in two steps with a delay: the new admin must accept it, so a mistyped address cannot take it.
