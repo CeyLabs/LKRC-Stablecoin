@@ -1,0 +1,16 @@
+{
+  "network": "baseSepolia",
+  "chainId": 84532,
+  "proxy": "0x146DAD25F459B43727f0AC56658Cc5d5cB5e06FF",
+  "implementation": "0x24e11CFB7994B12a9167eFA1160573Ec11bA93A3",
+  "contract": "LKRCSpender",
+  "deployer": "0xb36E6D3Ae5eE708F8fc9B50A5286F1CF058f1E26",
+  "token": "0xC43b913852F75ee1Bf87Fd58D07a3b95dCF691F3",
+  "roles": {
+    "admin": "0x1166481F362390eD840375f79e2804D25ccf9419",
+    "pauser": "0x1166481F362390eD840375f79e2804D25ccf9419",
+    "upgrader": "0x1166481F362390eD840375f79e2804D25ccf9419",
+    "executor": "0xbA962725008C0FB323BbD10F3ecd501f4f946A56"
+  },
+  "deployedAt": "2026-12-21T18:40:22.859Z"
+}
