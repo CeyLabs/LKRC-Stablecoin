@@ -653,6 +653,10 @@ LKRC_UPGRADE_TARGET=spender npx hardhat run scripts/upgrade.ts --network base
 
 Pausing, blacklisting and lowering the executor limit are not delayed, so an incident can still be stopped at once. Only the fix that needs new code waits. Changing the timelock's own delay or proposers is itself a proposal that waits out the delay.
 
+## Admin dashboard
+
+[`dashboard/`](dashboard) is a small web app for running LKRC day to day: circulation and holders, minting, minters, the whitelist, the blacklist, roles, pausing and the spender. It has no backend. It reads the chain from the browser and sends every change through the connected Safe or wallet. See [its README](dashboard/README.md) for running it and adding it to a Safe.
+
 ## Project layout
 
 ```
@@ -672,6 +676,7 @@ test/                               Test suite, with shared fixtures in test/hel
 hardhat.config.ts                   Compiler, network and verification settings
 .github/workflows/ci.yml            CI: build, lint and test on every push to main and every pull request
 .env.example                        Sample environment file
+dashboard/                          Admin dashboard, a static web app with its own package.json
 docs/                               Background documentation
 LKRC-Lightpaper.md                  Project lightpaper
 ```
