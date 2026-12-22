@@ -85,8 +85,12 @@ async function main() {
       "timelock",
     );
     console.log(`\nSaved ${file}`);
-    const args = `${delay} '${JSON.stringify(proposers)}' '${JSON.stringify(executors)}'`;
-    console.log(`\nVerify with:\n  npx hardhat verify --network ${networkName} ${address} ${args}`);
+    // Hardhat 3 cannot take array arguments on the command line, so they go in a module.
+    const args = `export default [${delay}n, ${JSON.stringify(proposers)}, ${JSON.stringify(executors)}];`;
+    console.log(
+      `\nVerify with:\n  echo '${args}' > timelock-args.js\n` +
+        `  npx hardhat verify --network ${networkName} --constructor-args-path timelock-args.js ${address}`,
+    );
   }
 }
 

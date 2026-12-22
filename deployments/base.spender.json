@@ -1,0 +1,16 @@
+{
+  "network": "base",
+  "chainId": 8453,
+  "proxy": "0x687e183D98a7071d692e84eCf117fE20f3d3C217",
+  "implementation": "0x7DF75277D47585F4FeA26019D7940bD340c54Be4",
+  "contract": "LKRCSpender",
+  "deployer": "0xb36E6D3Ae5eE708F8fc9B50A5286F1CF058f1E26",
+  "token": "0x96Ea2Fc8A955cFE36Ba1100406E081Fb088b7f12",
+  "roles": {
+    "admin": "0x1166481F362390eD840375f79e2804D25ccf9419",
+    "pauser": "0x1166481F362390eD840375f79e2804D25ccf9419",
+    "upgrader": "0x820382B8cEe4fA90D901196F464079dB4301F8d0",
+    "executor": "0x6A576E8aB952A13f88687B23F642F8EFe42cc68e"
+  },
+  "deployedAt": "2026-12-22T14:06:46.998Z"
+}
