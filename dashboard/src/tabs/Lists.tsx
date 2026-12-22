@@ -4,7 +4,7 @@ import { tokenCall } from "../contracts.ts";
 import { useAccountState, useData } from "../data.tsx";
 import { formatAmount, parseAddress, parseAddressList } from "../format.ts";
 import { useReview } from "../review.tsx";
-import { AddressField, AddressTable, Card, Form, IndexGate, Tag, usePermission } from "../ui.tsx";
+import { AddressField, AddressTable, Card, Form, IndexGate, Lock, Tag, usePermission } from "../ui.tsx";
 
 const count = (n: number) => `${n} address${n === 1 ? "" : "es"}`;
 
@@ -64,7 +64,7 @@ function ListCard({ list }: { list: "whitelist" | "blacklist" }) {
       title={white ? "Whitelisted accounts" : "Blacklisted accounts"}
       action={index && <Tag tone="plain">{accounts.length}</Tag>}
     >
-      <Form onSubmit={() => ready && change(valid, true, () => setText(""))}>
+      <Form locked={reason} onSubmit={() => ready && change(valid, true, () => setText(""))}>
         <div className="field">
           <label htmlFor={id}>Addresses</label>
           <textarea
@@ -87,14 +87,15 @@ function ListCard({ list }: { list: "whitelist" | "blacklist" }) {
             Remove
           </button>
         </div>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
       <IndexGate>
         <AddressTable accounts={accounts} empty={`The ${list} is empty.`}>
           {(account) => (
-            <button type="button" className="small" disabled={!allowed} onClick={() => change([account], false)}>
-              Remove
-            </button>
+            <Lock reason={reason}>
+              <button type="button" className="small" disabled={!allowed} onClick={() => change([account], false)}>
+                Remove
+              </button>
+            </Lock>
           )}
         </AddressTable>
       </IndexGate>
@@ -131,10 +132,11 @@ function WhitelistRule() {
         While the rule is on, both sides of a transfer and the recipient of a mint have to be whitelisted. The list is
         kept when the rule is off.
       </p>
-      <button type="button" disabled={!allowed || on === undefined} onClick={toggle}>
-        Switch {on ? "off" : "on"}
-      </button>
-      {reason && <p className="muted">{reason}</p>}
+      <Lock reason={reason}>
+        <button type="button" disabled={!allowed || on === undefined} onClick={toggle}>
+          Switch {on ? "off" : "on"}
+        </button>
+      </Lock>
     </Card>
   );
 }
@@ -164,7 +166,7 @@ function DestroyFunds() {
   return (
     <Card title="Destroy blacklisted funds">
       <p>Burns everything a blacklisted account holds. It works while the token is paused.</p>
-      <Form onSubmit={submit}>
+      <Form locked={reason} onSubmit={submit}>
         <AddressField
           label="Blacklisted account"
           value={text}
@@ -177,7 +179,6 @@ function DestroyFunds() {
         <button type="submit" className="danger" disabled={!ready}>
           Destroy funds
         </button>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );

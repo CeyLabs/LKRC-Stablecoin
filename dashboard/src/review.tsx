@@ -22,7 +22,12 @@ interface Notice {
   status: "waiting" | "done" | "failed";
   text: string;
   link?: string;
+  /** Fading out, and removed when that is done. */
+  leaving?: boolean;
 }
+
+/** Matches the `.notice.leaving` transition in styles.css. */
+const LEAVE_MS = 200;
 
 const ReviewContext = createContext<((request: Request) => void) | undefined>(undefined);
 
@@ -35,7 +40,9 @@ export function useReview() {
 export function ReviewProvider({ children }: { children: ReactNode }) {
   const { net, refresh } = useData();
   const { account, send } = useWallet();
+  // Kept after the dialog closes, so that its content is still there while it fades out.
   const [request, setRequest] = useState<Request>();
+  const [open, setOpen] = useState(false);
   const [check, setCheck] = useState<{ state: "checking" | "ok" } | { state: "failed"; reason: string }>();
   const [notices, setNotices] = useState<Notice[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -44,12 +51,13 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   const review = useCallback((next: Request) => {
     setCheck({ state: "checking" });
     setRequest(next);
+    setOpen(true);
   }, []);
 
   useEffect(() => {
-    if (!request || !account) return;
+    if (!open || !request || !account) return;
     let stale = false;
-    dialog.current?.showModal();
+    if (!dialog.current?.open) dialog.current?.showModal();
     const { to, data } = request.calls[0]!;
     // Later calls can depend on the first, so only the first can be tried on its own.
     net.client.call({ account: account.address, to, data }).then(
@@ -59,12 +67,17 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
     return () => {
       stale = true;
     };
-  }, [request, account, net]);
+  }, [open, request, account, net]);
+
+  const dismiss = (id: number) => {
+    setNotices((all) => all.map((notice) => (notice.id === id ? { ...notice, leaving: true } : notice)));
+    setTimeout(() => setNotices((all) => all.filter((notice) => notice.id !== id)), LEAVE_MS);
+  };
 
   const close = () => dialog.current?.close();
 
   const confirm = async () => {
-    if (!request || !account) return;
+    if (!open || !request || !account) return;
     const { title, calls, onSent } = request;
     close();
     const id = nextId.current++;
@@ -101,7 +114,7 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
   return (
     <ReviewContext value={review}>
       {children}
-      <dialog ref={dialog} className="review" onClose={() => setRequest(undefined)} aria-labelledby="review-title">
+      <dialog ref={dialog} className="review" onClose={() => setOpen(false)} aria-labelledby="review-title">
         {request && account && (
           <>
             <h2 id="review-title">{request.title}</h2>
@@ -155,13 +168,8 @@ export function ReviewProvider({ children }: { children: ReactNode }) {
       </dialog>
       <div className="notices" role="status">
         {notices.map((notice) => (
-          <div key={notice.id} className={`notice ${notice.status}`}>
-            <button
-              type="button"
-              className="link close"
-              aria-label="Dismiss"
-              onClick={() => setNotices((all) => all.filter(({ id }) => id !== notice.id))}
-            >
+          <div key={notice.id} className={`notice ${notice.status}${notice.leaving ? " leaving" : ""}`}>
+            <button type="button" className="link close" aria-label="Dismiss" onClick={() => dismiss(notice.id)}>
               ×
             </button>
             <strong>{notice.title}</strong>

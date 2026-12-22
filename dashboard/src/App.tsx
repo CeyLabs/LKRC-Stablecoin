@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { DataProvider, useAccountState, useData } from "./data.tsx";
 import { explainError } from "./errors.ts";
 import { networks, type Network } from "./networks.ts";
@@ -28,7 +29,12 @@ function useTab(): Tab {
   };
   const [tab, setTab] = useState(read);
   useEffect(() => {
-    const onChange = () => setTab(read());
+    const onChange = () => {
+      const next = read();
+      // Slides the underline and fades the page. Browsers without view transitions just switch.
+      if (document.startViewTransition) document.startViewTransition(() => flushSync(() => setTab(next)));
+      else setTab(next);
+    };
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
@@ -49,6 +55,13 @@ export function App() {
       <p className="center">
         LKRC is not deployed on this Safe's network. Open it from a Safe on {networks[0]!.label}.
       </p>
+    );
+  }
+  if (!account) {
+    return (
+      <main className="welcome">
+        <ConnectMenu net={net} />
+      </main>
     );
   }
   const select = (id: number) => {
@@ -110,7 +123,9 @@ function Page({ usable, onSelect }: { usable: Network[]; onSelect(chainId: numbe
           </p>
         )}
         <RoleHint />
-        <View />
+        <div className="view" key={tab}>
+          <View />
+        </div>
       </main>
     </>
   );
@@ -124,8 +139,8 @@ function RoleHint() {
   if (account?.kind !== "browser" || !data || data.tokenRoles.length + data.spenderRoles.length > 0) return null;
   return (
     <p className="note">
-      This wallet holds no LKRC role, so it can only look. If you are an owner of the Safe that does, open the dashboard
-      from the Safe. {net.safePrefix && <a href={safeAppLink(net)}>Open in Safe</a>}
+      This wallet holds no LKRC role, so everything here is locked. If you are an owner of the Safe that does, open the
+      dashboard from the Safe. {net.safePrefix && <a href={safeAppLink(net)}>Open in Safe</a>}
     </p>
   );
 }
@@ -137,22 +152,23 @@ function safeAppLink(net: Network): string {
 }
 
 function Connection() {
-  const { net } = useData();
-  const { account, wallets, connect, disconnect } = useWallet();
-  const [error, setError] = useState<string>();
+  const { account, disconnect } = useWallet();
+  if (!account) return null;
+  return (
+    <div className="row">
+      <Addr value={account.address} />
+      {account.kind === "browser" && (
+        <button type="button" className="small" onClick={disconnect}>
+          Disconnect
+        </button>
+      )}
+    </div>
+  );
+}
 
-  if (account) {
-    return (
-      <div className="row">
-        <Addr value={account.address} />
-        {account.kind === "browser" && (
-          <button type="button" className="small" onClick={disconnect}>
-            Disconnect
-          </button>
-        )}
-      </div>
-    );
-  }
+function ConnectMenu({ net }: { net: Network }) {
+  const { wallets, connect } = useWallet();
+  const [error, setError] = useState<string>();
   return (
     <details className="menu">
       <summary>Connect</summary>

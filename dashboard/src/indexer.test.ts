@@ -10,7 +10,7 @@ import {
   type PublicClient,
 } from "viem";
 import { ROLES, tokenAbi } from "./contracts.ts";
-import { scan, type RawLog } from "./indexer.ts";
+import { blockAtTime, scan, type RawLog } from "./indexer.ts";
 
 const account = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
 const token = account(0xa0);
@@ -129,4 +129,22 @@ test("reports events the RPC left out", async () => {
 test("gives up when the RPC keeps failing", async () => {
   const { client } = chain({ latest: 30_000n, maxRange: 1n });
   await assert.rejects(scan({ client, token, spender, deployedAfter, storage: memory() }), /range too large/);
+});
+
+test("finds a start block when block times are uneven", async () => {
+  // Ten second blocks at first, then one second blocks after a long halt.
+  const timeOf = (block: bigint) => (block < 400_000n ? Number(block) * 10 : 9_000_000 + Number(block - 400_000n));
+  let requests = 0;
+  const client = {
+    getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
+      requests++;
+      return { timestamp: BigInt(timeOf(blockNumber)) };
+    },
+  } as unknown as PublicClient;
+  for (const time of [5, 1_234_567, 3_999_990, 6_000_000, 9_000_500, 9_400_000]) {
+    const block = await blockAtTime(client, time, 900_000n);
+    assert.ok(timeOf(block) <= time, "not after the wanted time");
+    assert.ok(time - timeOf(block) <= 600 || timeOf(block + 1n) > time, "close to the wanted time");
+  }
+  assert.ok(requests < 300, `${requests} requests`);
 });

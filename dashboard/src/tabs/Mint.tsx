@@ -5,7 +5,7 @@ import { useAccountState, useData, useMinterAllowances } from "../data.tsx";
 import { formatAmount, parseAddress, parseAmount } from "../format.ts";
 import { holdersOf } from "../indexer.ts";
 import { useReview } from "../review.tsx";
-import { AddressField, AddressTable, AmountField, Card, Form, IndexGate, usePermission } from "../ui.tsx";
+import { AddressField, AddressTable, AmountField, Card, Form, IndexGate, Lock, usePermission } from "../ui.tsx";
 import { useWallet } from "../wallet.tsx";
 
 export function Mint() {
@@ -98,7 +98,7 @@ function MintCard() {
 
   return (
     <Card title="Mint">
-      <Form onSubmit={submit}>
+      <Form locked={canMint ? undefined : minter.reason} onSubmit={submit}>
         <AddressField
           label="Recipient"
           value={toText}
@@ -142,7 +142,6 @@ function MintCard() {
         <button type="submit" className="primary" disabled={!ready}>
           Mint
         </button>
-        {!canMint && minter.reason && <p className="muted">{minter.reason}</p>}
       </Form>
     </Card>
   );
@@ -172,7 +171,7 @@ function BurnCard() {
 
   return (
     <Card title="Burn">
-      <Form onSubmit={submit}>
+      <Form locked={reason} onSubmit={submit}>
         <AmountField
           label="Amount"
           value={text}
@@ -183,7 +182,6 @@ function BurnCard() {
         <button type="submit" className="danger" disabled={!allowed || !amount || tooMuch}>
           Burn
         </button>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );
@@ -240,14 +238,16 @@ function MintersCard() {
               <span className="num">
                 {allowances ? `${formatAmount(allowances.get(account) ?? 0n)} LKRC left` : "…"}
               </span>
-              <button type="button" className="small" disabled={!allowed} onClick={() => remove(account)}>
-                Remove
-              </button>
+              <Lock reason={reason}>
+                <button type="button" className="small" disabled={!allowed} onClick={() => remove(account)}>
+                  Remove
+                </button>
+              </Lock>
             </span>
           )}
         </AddressTable>
       </IndexGate>
-      <Form onSubmit={() => change("raise")}>
+      <Form locked={reason} onSubmit={() => change("raise")}>
         <AddressField
           label="Minter"
           value={minterText}
@@ -265,7 +265,6 @@ function MintersCard() {
             </button>
           )}
         </div>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );

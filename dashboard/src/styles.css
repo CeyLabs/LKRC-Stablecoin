@@ -355,34 +355,75 @@ dt {
   margin-top: 8px;
 }
 
+.welcome {
+  min-height: 100dvh;
+  place-content: center;
+  justify-items: center;
+}
 .menu {
-  position: relative;
+  display: grid;
+  justify-items: center;
 }
 .menu summary {
   list-style: none;
-  padding: 8px 14px;
-  border-radius: 6px;
+  padding: 12px 28px;
+  border-radius: 8px;
   background: var(--accent);
   color: var(--on-accent);
+  font-size: 1.05rem;
   font-weight: 600;
+  text-align: center;
   cursor: pointer;
 }
 .menu summary::-webkit-details-marker {
   display: none;
 }
 .menu > div {
-  position: absolute;
-  right: 0;
-  z-index: 2;
-  width: 240px;
-  margin-top: 6px;
+  width: 260px;
+  margin-top: 10px;
   padding: 8px;
   display: grid;
   gap: 4px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.15);
+}
+
+.lock {
+  cursor: not-allowed;
+  border-radius: 6px;
+}
+.lock fieldset {
+  display: contents;
+}
+/* Lets the pointer reach the wrapper, which shows the reason. */
+.lock fieldset * {
+  pointer-events: none;
+}
+.lock label,
+.lock .suffix span {
+  color: var(--muted);
+}
+.lock :is(input, textarea) {
+  opacity: 0.55;
+}
+.tip {
+  position: fixed;
+  z-index: 4;
+  width: max-content;
+  max-width: 280px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.85rem;
+  font-weight: 400;
+  white-space: normal;
+  pointer-events: none;
+}
+.tip[hidden] {
+  display: none;
+  opacity: 0;
 }
 .option {
   display: flex;
@@ -480,5 +521,194 @@ dt {
   }
   .tiles {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Motion. Kept short, so that it never holds anyone up. All of it is off for people who ask their
+   system for less motion. */
+.view {
+  display: grid;
+  gap: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* Lets the wallet menu and the call details grow to their natural height. */
+    interpolate-size: allow-keywords;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  /* Pages and their cards */
+  .top,
+  nav {
+    animation: appear 300ms var(--ease) backwards;
+  }
+  .welcome,
+  .tiles,
+  .card {
+    animation: rise 380ms var(--ease) backwards;
+  }
+  .card:nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .card:nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .card:nth-child(4) {
+    animation-delay: 120ms;
+  }
+  .card:nth-child(n + 5) {
+    animation-delay: 160ms;
+  }
+  .note,
+  .check,
+  .field small,
+  .tag,
+  .tile strong,
+  dl,
+  .list li {
+    animation: appear 260ms var(--ease) backwards;
+  }
+  .center.muted {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+
+  /* Tabs: the underline slides to the new one */
+  nav a {
+    transition: color 180ms;
+  }
+  nav a[aria-current] {
+    view-transition-name: tab;
+  }
+  /* Clicks go through to the page while it runs. */
+  ::view-transition {
+    pointer-events: none;
+  }
+  ::view-transition-group(tab) {
+    animation-duration: 280ms;
+    animation-timing-function: var(--ease);
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 160ms;
+  }
+
+  /* Controls */
+  button,
+  .option,
+  .menu summary {
+    transition:
+      background-color 160ms,
+      border-color 160ms,
+      color 160ms,
+      opacity 200ms,
+      transform 160ms var(--ease);
+  }
+  button:active:not(:disabled),
+  .menu summary:active {
+    transform: scale(0.96);
+    transition-duration: 60ms;
+  }
+  button:is(.primary, .danger):hover:not(:disabled),
+  .menu summary:hover {
+    opacity: 0.88;
+  }
+  input,
+  textarea,
+  select {
+    transition:
+      border-color 160ms,
+      opacity 200ms;
+  }
+  .tag {
+    transition:
+      background-color 250ms,
+      color 250ms;
+  }
+
+  /* Wallet menu and call details */
+  details::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      height 260ms var(--ease),
+      opacity 200ms,
+      content-visibility 260ms allow-discrete;
+  }
+  details[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+
+  /* Review dialog */
+  .review,
+  .review::backdrop {
+    opacity: 0;
+    transition:
+      opacity 220ms,
+      transform 260ms var(--ease),
+      display 260ms allow-discrete,
+      overlay 260ms allow-discrete;
+  }
+  .review {
+    transform: translateY(16px) scale(0.97);
+  }
+  .review[open],
+  .review[open]::backdrop {
+    opacity: 1;
+    transform: none;
+  }
+  @starting-style {
+    .review[open],
+    .review[open]::backdrop {
+      opacity: 0;
+    }
+    .review[open] {
+      transform: translateY(16px) scale(0.97);
+    }
+  }
+
+  /* Messages */
+  .notice {
+    animation: slide-in 320ms var(--ease) backwards;
+    transition:
+      opacity 200ms,
+      transform 200ms,
+      border-color 250ms;
+  }
+  .notice.leaving {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(32px);
+    }
+  }
+
+  .tip {
+    transition: opacity 140ms;
+  }
+  @starting-style {
+    .tip {
+      opacity: 0;
+    }
   }
 }

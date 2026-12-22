@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { Address } from "viem";
-import { ROLE_LABELS, ROLES, type RoleName } from "./contracts.ts";
+import { ROLES, type RoleName } from "./contracts.ts";
 import { useAccountState, useData } from "./data.tsx";
 import { parseAddress, parseAmount, shortAddress } from "./format.ts";
 import { holdersOf } from "./indexer.ts";
@@ -110,44 +110,84 @@ export function AmountField({ label, value, onChange, hint }: FieldProps) {
   );
 }
 
-/** Whether the connected account can use `role`, and if not, why. */
+const NOT_A: Record<RoleName, string> = {
+  admin: "the admin",
+  masterMinter: "a master minter",
+  minter: "a minter",
+  pauser: "a pauser",
+  blacklister: "a blacklister",
+  whitelister: "a whitelister",
+  upgrader: "an upgrader",
+  executor: "an executor",
+};
+
+/** Whether the connected account can use `role`, and if not, why, as a line to show on hover. */
 export function usePermission(role: RoleName, contract: "token" | "spender" = "token") {
   const { index } = useData();
   const { account } = useWallet();
   const { data } = useAccountState(account?.address);
   const held = contract === "token" ? data?.tokenRoles : data?.spenderRoles;
-  const allowed = Boolean(held?.includes(role)) && !account?.readOnly;
+  if (!data) return { allowed: false, reason: "Checking this account's roles…" };
+  if (account?.readOnly) return { allowed: false, reason: "You're not an owner of this Safe, so you can only look." };
+  if (held?.includes(role)) return { allowed: true };
+
+  const who = account?.kind === "safe" ? "This Safe is not" : "You're not";
+  const where = contract === "spender" ? " on the spender" : "";
   const holders = index ? holdersOf(contract === "token" ? index.tokenRoles : index.spenderRoles, ROLES[role]) : [];
-  let reason: ReactNode;
-  if (!account) reason = "Connect a wallet to make changes.";
-  else if (account.readOnly) reason = "You are not an owner of this Safe, so you can only look.";
-  else if (data && !allowed) {
-    reason = (
-      <>
-        Needs the {ROLE_LABELS[role].toLowerCase()} role, which this account does not hold.{" "}
-        {holders.length > 0 && (
-          <>
-            Held by{" "}
-            {holders.slice(0, 3).map((holder) => (
-              <Addr key={holder} value={holder} />
-            ))}
-          </>
-        )}
-      </>
-    );
-  }
-  return { allowed, reason };
+  const names = holders.slice(0, 3).map(shortAddress).join(", ") + (holders.length > 3 ? " and others" : "");
+  return {
+    allowed: false,
+    reason: `${who} ${NOT_A[role]}${where}.${holders.length > 0 ? ` Held by ${names}.` : ""}`,
+  };
 }
 
-export function Form({ onSubmit, children }: { onSubmit(): void; children: ReactNode }) {
+/** Disables everything inside while there is a `reason`, and shows the reason next to the pointer. */
+export function Lock({ reason, children }: { reason?: string; children: ReactNode }) {
+  const id = useId();
+  const [at, setAt] = useState<{ x: number; y: number }>();
+  if (!reason) return children;
+  return (
+    <div
+      className="lock"
+      // Disabled controls cannot take focus, so the wrapper does, for people using a keyboard.
+      tabIndex={0}
+      role="group"
+      aria-disabled="true"
+      aria-describedby={id}
+      onPointerMove={(event) => setAt({ x: event.clientX, y: event.clientY })}
+      onPointerLeave={() => setAt(undefined)}
+      onFocus={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        setAt({ x: box.left, y: box.top });
+      }}
+      onBlur={() => setAt(undefined)}
+    >
+      <fieldset disabled>{children}</fieldset>
+      <span
+        id={id}
+        role="tooltip"
+        className="tip"
+        hidden={!at}
+        // Kept inside the window: 280px is its widest.
+        style={at && { left: Math.max(8, Math.min(at.x + 14, window.innerWidth - 296)), top: at.y + 18 }}
+      >
+        {reason}
+      </span>
+    </div>
+  );
+}
+
+export function Form({ onSubmit, locked, children }: { onSubmit(): void; locked?: string; children: ReactNode }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSubmit();
   };
   return (
-    <form onSubmit={submit} noValidate>
-      {children}
-    </form>
+    <Lock reason={locked}>
+      <form onSubmit={submit} noValidate>
+        {children}
+      </form>
+    </Lock>
   );
 }
 

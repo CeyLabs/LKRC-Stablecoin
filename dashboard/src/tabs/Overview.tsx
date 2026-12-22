@@ -4,7 +4,7 @@ import { useAccountState, useData } from "../data.tsx";
 import { formatAmount, formatTime, parseAddress } from "../format.ts";
 import { explorerLink } from "../networks.ts";
 import { useReview } from "../review.tsx";
-import { Addr, AddressField, Card, IndexGate, Tag, usePermission } from "../ui.tsx";
+import { Addr, AddressField, Card, IndexGate, Lock, Tag, usePermission } from "../ui.tsx";
 
 export function Overview() {
   const { state, index } = useData();
@@ -15,7 +15,7 @@ export function Overview() {
       <div className="tiles">
         <div className="tile hero">
           <h2>In circulation</h2>
-          <strong>{state ? formatAmount(state.supply) : loading}</strong>
+          <strong key={String(state?.supply)}>{state ? formatAmount(state.supply) : loading}</strong>
           <span>LKRC</span>
         </div>
         <div className="tile">
@@ -86,10 +86,11 @@ export function PauseCard({ contract }: { contract: "token" | "spender" }) {
           </>
         )}
       </dl>
-      <button type="button" className={paused ? "primary" : "danger"} disabled={!allowed || !state} onClick={toggle}>
-        {paused ? "Unpause" : "Pause"}
-      </button>
-      {reason && <p className="muted">{reason}</p>}
+      <Lock reason={reason}>
+        <button type="button" className={paused ? "primary" : "danger"} disabled={!allowed || !state} onClick={toggle}>
+          {paused ? "Unpause" : "Pause"}
+        </button>
+      </Lock>
     </Card>
   );
 }

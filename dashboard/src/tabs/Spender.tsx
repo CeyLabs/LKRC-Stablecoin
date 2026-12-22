@@ -69,7 +69,7 @@ function LimitCard() {
           )}
         </dl>
       )}
-      <Form onSubmit={submit}>
+      <Form locked={reason} onSubmit={submit}>
         <AmountField label="New limit" value={amountText} onChange={setAmount} />
         <div className="field">
           <label htmlFor={id}>Window, in hours</label>
@@ -84,7 +84,6 @@ function LimitCard() {
         <button type="submit" className="primary" disabled={!allowed || !amount || !hours}>
           Set limit
         </button>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );

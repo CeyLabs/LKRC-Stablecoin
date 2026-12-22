@@ -5,7 +5,7 @@ import { useData } from "../data.tsx";
 import { formatDuration, formatTime, parseAddress } from "../format.ts";
 import { holdersOf } from "../indexer.ts";
 import { useReview } from "../review.tsx";
-import { Addr, AddressField, AddressTable, Card, Form, IndexGate, usePermission } from "../ui.tsx";
+import { Addr, AddressField, AddressTable, Card, Form, IndexGate, Lock, usePermission } from "../ui.tsx";
 import { useWallet } from "../wallet.tsx";
 
 type Contract = "token" | "spender";
@@ -68,13 +68,15 @@ export function RoleCard({ contract, role, can }: { contract: Contract; role: Ro
       <IndexGate>
         <AddressTable accounts={holders} empty="Nobody holds this role.">
           {(holder) => (
-            <button type="button" className="small" disabled={!allowed} onClick={() => revoke(holder)}>
-              Revoke
-            </button>
+            <Lock reason={reason}>
+              <button type="button" className="small" disabled={!allowed} onClick={() => revoke(holder)}>
+                Revoke
+              </button>
+            </Lock>
           )}
         </AddressTable>
       </IndexGate>
-      <Form onSubmit={grant}>
+      <Form locked={reason} onSubmit={grant}>
         <AddressField
           label={`New ${label}`}
           value={text}
@@ -84,7 +86,6 @@ export function RoleCard({ contract, role, can }: { contract: Contract; role: Ro
         <button type="submit" className="primary" disabled={!allowed || !account || already}>
           Grant
         </button>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );
@@ -162,28 +163,29 @@ export function AdminCard({ contract }: { contract: Contract }) {
                 Accept
               </button>
             )}
-            <button
-              type="button"
-              disabled={!allowed}
-              onClick={() =>
-                settle(
-                  "cancelDefaultAdminTransfer",
-                  "Cancel the handover",
-                  `Keep ${admin} as the admin of the ${contract}.`,
-                )
-              }
-            >
-              Cancel handover
-            </button>
+            <Lock reason={reason}>
+              <button
+                type="button"
+                disabled={!allowed}
+                onClick={() =>
+                  settle(
+                    "cancelDefaultAdminTransfer",
+                    "Cancel the handover",
+                    `Keep ${admin} as the admin of the ${contract}.`,
+                  )
+                }
+              >
+                Cancel handover
+              </button>
+            </Lock>
           </div>
         </div>
       )}
-      <Form onSubmit={begin}>
+      <Form locked={reason} onSubmit={begin}>
         <AddressField label="New admin" value={text} onChange={setText} />
         <button type="submit" disabled={!allowed || !next}>
           Start handover
         </button>
-        {reason && <p className="muted">{reason}</p>}
       </Form>
     </Card>
   );

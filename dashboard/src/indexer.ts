@@ -174,15 +174,27 @@ export function applyLogs(index: Index, logs: RawLog[], token: Address): Index {
   return next;
 }
 
-/** The first block at or after `time`, found by bisecting on block timestamps. */
+/** How far before the wanted time a start block may be. Reading a few more blocks is cheap. */
+const START_SLACK_SECONDS = 600;
+
+/**
+ * A block at or shortly before `time`. Block times are regular, so guessing from the timestamps at
+ * both ends usually takes one try. Every other guess halves the range, in case they are not.
+ */
 export async function blockAtTime(client: PublicClient, time: number, latest: bigint): Promise<bigint> {
+  const timeOf = async (blockNumber: bigint) => Number((await client.getBlock({ blockNumber })).timestamp);
   let low = 0n;
   let high = latest;
-  while (low < high) {
-    const middle = (low + high) / 2n;
-    const { timestamp } = await client.getBlock({ blockNumber: middle });
-    if (Number(timestamp) < time) low = middle + 1n;
-    else high = middle;
+  let [lowTime, highTime] = await Promise.all([timeOf(low), timeOf(high)]);
+  if (highTime <= time) return high;
+  for (let guess = 0; high - low > 1n && time - lowTime > START_SLACK_SECONDS; guess++) {
+    const share = guess % 2 === 0 ? (time - lowTime) / (highTime - lowTime) : 0.5;
+    let middle = low + BigInt(Math.floor(Number(high - low) * share));
+    if (middle <= low) middle = low + 1n;
+    if (middle >= high) middle = high - 1n;
+    const middleTime = await timeOf(middle);
+    if (middleTime <= time) [low, lowTime] = [middle, middleTime];
+    else [high, highTime] = [middle, middleTime];
   }
   return low;
 }

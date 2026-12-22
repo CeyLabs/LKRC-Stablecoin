@@ -24,7 +24,7 @@ npm run dev     # http://localhost:5180
 
 `npm run build` writes the static site to `dist/`, and `npm test` runs the unit tests.
 
-Anyone can open the page and look. Changes only go through from an account that holds the role, because the contracts check it.
+Nothing shows until a Safe or a wallet is connected. After that, forms the account has no role for are locked, and hovering over them says why. The contracts check the role again on every change.
 
 ## Use it with a Safe
 
