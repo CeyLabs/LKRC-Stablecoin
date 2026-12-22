@@ -67,4 +67,4 @@ typechain-types/
 .openzeppelin/local-*.json
 
 # Local deployment records
-deployments/localhost.json
+deployments/localhost*.json

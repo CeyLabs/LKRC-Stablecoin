@@ -1,0 +1,714 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f5f6f4, #131615);
+  --surface: light-dark(#ffffff, #1c201f);
+  --line: light-dark(#dde1dd, #323836);
+  --text: light-dark(#18211f, #e9edeb);
+  --muted: light-dark(#5a6663, #9ba7a3);
+  --accent: light-dark(#2b2f2e, #e4e7e6);
+  --on-accent: light-dark(#ffffff, #171a19);
+  --danger: light-dark(#b3261e, #ff9a8f);
+  --on-danger: light-dark(#ffffff, #3a0a06);
+  --danger-soft: light-dark(#fcebe9, #3a1d1a);
+  --warn-soft: light-dark(#fdf3da, #352b14);
+  --good: light-dark(#1b6b3a, #7fd3a0);
+  --good-soft: light-dark(#e4f3e9, #18301f);
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+h1,
+h2,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+h1 {
+  font-size: 1.1rem;
+  margin-right: auto;
+}
+h2 {
+  font-size: 1rem;
+}
+a {
+  color: var(--accent);
+}
+.mono,
+code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.92em;
+}
+code {
+  overflow-wrap: anywhere;
+}
+.muted,
+small {
+  color: var(--muted);
+}
+.bad {
+  color: var(--danger);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.center {
+  padding: 20vh 24px;
+  text-align: center;
+}
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.end {
+  justify-content: flex-end;
+}
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 24px;
+  background: var(--surface);
+}
+nav {
+  display: flex;
+  gap: 20px;
+  padding: 0 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+nav a {
+  padding: 10px 0;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+nav a:hover {
+  color: var(--text);
+}
+nav a[aria-current] {
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--accent);
+}
+main {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.card {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  min-width: 0;
+}
+.card > button {
+  justify-self: start;
+}
+.card > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+form {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.tile {
+  padding: 16px 20px;
+  min-width: 0;
+}
+.tile h2 {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.tile strong {
+  font-size: 1.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.hero {
+  grid-column: 1 / -1;
+  border-bottom: 1px solid var(--line);
+  padding: 24px 20px;
+}
+.hero strong {
+  font-size: clamp(1.8rem, 6vw, 3rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin-right: 10px;
+}
+.hero span {
+  color: var(--muted);
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+}
+label {
+  font-weight: 500;
+}
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+input:not([type="checkbox"]),
+textarea,
+select {
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+input.mono,
+textarea.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.86rem;
+}
+textarea {
+  resize: vertical;
+}
+select {
+  width: auto;
+}
+[aria-invalid="true"] {
+  border-color: var(--danger) !important;
+}
+.suffix {
+  position: relative;
+}
+.suffix input {
+  padding-right: 60px;
+}
+.suffix span {
+  position: absolute;
+  right: 12px;
+  top: 9px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-weight: 400;
+}
+
+button {
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+  font-weight: 600;
+}
+button.small {
+  padding: 3px 10px;
+  font-size: 0.85rem;
+}
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  justify-self: start;
+}
+button.link:hover {
+  text-decoration: underline;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.addr {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+}
+.addr a {
+  text-decoration: none;
+}
+.tag {
+  padding: 1px 8px;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.tag.good {
+  background: var(--good-soft);
+  color: var(--good);
+  border-color: transparent;
+}
+.tag.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: transparent;
+}
+
+.list {
+  list-style: none;
+}
+.list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.list li:first-child {
+  border-top: 0;
+}
+.when {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+}
+dt {
+  color: var(--muted);
+}
+
+.note {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  display: block;
+}
+.note.danger {
+  background: var(--danger-soft);
+}
+.note .row {
+  margin-top: 8px;
+}
+
+.welcome {
+  min-height: 100dvh;
+  place-content: center;
+  justify-items: center;
+}
+.menu {
+  display: grid;
+  justify-items: center;
+}
+.menu summary {
+  list-style: none;
+  padding: 12px 28px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 1.05rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+.menu > div {
+  width: 260px;
+  margin-top: 10px;
+  padding: 8px;
+  display: grid;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.lock {
+  cursor: not-allowed;
+  border-radius: 6px;
+}
+.lock fieldset {
+  display: contents;
+}
+/* Lets the pointer reach the wrapper, which shows the reason. */
+.lock fieldset * {
+  pointer-events: none;
+}
+.lock label,
+.lock .suffix span {
+  color: var(--muted);
+}
+.lock :is(input, textarea) {
+  opacity: 0.55;
+}
+.tip {
+  position: fixed;
+  z-index: 4;
+  width: max-content;
+  max-width: 280px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.85rem;
+  font-weight: 400;
+  white-space: normal;
+  pointer-events: none;
+}
+.tip[hidden] {
+  display: none;
+  opacity: 0;
+}
+.option {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+  text-align: left;
+}
+.option:hover {
+  background: var(--bg);
+}
+
+.review {
+  width: min(560px, calc(100vw - 32px));
+  max-height: 85vh;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: inherit;
+}
+.review[open] {
+  display: grid;
+  gap: 14px;
+}
+.review::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.review h2 {
+  font-size: 1.2rem;
+}
+.calls {
+  display: grid;
+  gap: 12px;
+  padding-left: 20px;
+}
+.calls li:only-child {
+  list-style: none;
+  margin-left: -20px;
+}
+.calls p {
+  overflow-wrap: anywhere;
+}
+.calls details {
+  margin-top: 4px;
+  font-size: 0.9rem;
+}
+.calls summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.notices {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  display: grid;
+  gap: 8px;
+  width: min(340px, calc(100vw - 32px));
+}
+.notice {
+  position: relative;
+  padding: 12px 36px 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--muted);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+}
+.notice.done {
+  border-left-color: var(--good);
+}
+.notice.failed {
+  border-left-color: var(--danger);
+}
+.notice .close {
+  position: absolute;
+  right: 12px;
+  top: 8px;
+  font-size: 1.2rem;
+}
+
+@media (max-width: 720px) {
+  main {
+    padding: 16px;
+  }
+  .top,
+  nav {
+    padding-inline: 16px;
+  }
+  .tiles {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Motion. Kept short, so that it never holds anyone up. All of it is off for people who ask their
+   system for less motion. */
+.view {
+  display: grid;
+  gap: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* Lets the wallet menu and the call details grow to their natural height. */
+    interpolate-size: allow-keywords;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  /* Pages and their cards */
+  .top,
+  nav {
+    animation: appear 300ms var(--ease) backwards;
+  }
+  .welcome,
+  .tiles,
+  .card {
+    animation: rise 380ms var(--ease) backwards;
+  }
+  .card:nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .card:nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .card:nth-child(4) {
+    animation-delay: 120ms;
+  }
+  .card:nth-child(n + 5) {
+    animation-delay: 160ms;
+  }
+  .note,
+  .check,
+  .field small,
+  .tag,
+  .tile strong,
+  dl,
+  .list li {
+    animation: appear 260ms var(--ease) backwards;
+  }
+  .center.muted {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+
+  /* Tabs: the underline slides to the new one */
+  nav a {
+    transition: color 180ms;
+  }
+  nav a[aria-current] {
+    view-transition-name: tab;
+  }
+  /* Clicks go through to the page while it runs. */
+  ::view-transition {
+    pointer-events: none;
+  }
+  ::view-transition-group(tab) {
+    animation-duration: 280ms;
+    animation-timing-function: var(--ease);
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 160ms;
+  }
+
+  /* Controls */
+  button,
+  .option,
+  .menu summary {
+    transition:
+      background-color 160ms,
+      border-color 160ms,
+      color 160ms,
+      opacity 200ms,
+      transform 160ms var(--ease);
+  }
+  button:active:not(:disabled),
+  .menu summary:active {
+    transform: scale(0.96);
+    transition-duration: 60ms;
+  }
+  button:is(.primary, .danger):hover:not(:disabled),
+  .menu summary:hover {
+    opacity: 0.88;
+  }
+  input,
+  textarea,
+  select {
+    transition:
+      border-color 160ms,
+      opacity 200ms;
+  }
+  .tag {
+    transition:
+      background-color 250ms,
+      color 250ms;
+  }
+
+  /* Wallet menu and call details */
+  details::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      height 260ms var(--ease),
+      opacity 200ms,
+      content-visibility 260ms allow-discrete;
+  }
+  details[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+
+  /* Review dialog */
+  .review,
+  .review::backdrop {
+    opacity: 0;
+    transition:
+      opacity 220ms,
+      transform 260ms var(--ease),
+      display 260ms allow-discrete,
+      overlay 260ms allow-discrete;
+  }
+  .review {
+    transform: translateY(16px) scale(0.97);
+  }
+  .review[open],
+  .review[open]::backdrop {
+    opacity: 1;
+    transform: none;
+  }
+  @starting-style {
+    .review[open],
+    .review[open]::backdrop {
+      opacity: 0;
+    }
+    .review[open] {
+      transform: translateY(16px) scale(0.97);
+    }
+  }
+
+  /* Messages */
+  .notice {
+    animation: slide-in 320ms var(--ease) backwards;
+    transition:
+      opacity 200ms,
+      transform 200ms,
+      border-color 250ms;
+  }
+  .notice.leaving {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(32px);
+    }
+  }
+
+  .tip {
+    transition: opacity 140ms;
+  }
+  @starting-style {
+    .tip {
+      opacity: 0;
+    }
+  }
+}
