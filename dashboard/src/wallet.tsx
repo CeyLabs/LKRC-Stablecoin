@@ -25,7 +25,10 @@ export interface Account {
   /** Set for a Safe, which lives on one chain. A browser wallet is switched when it sends. */
   chainId?: number;
   threshold?: number;
-  /** The person looking is not a signer of the Safe, so it will refuse to propose anything. */
+  /**
+   * Safe says the wallet connected to it can neither sign nor propose. Only good for a hint: it is
+   * also true for a moment while Safe is still reconnecting the wallet, and Safe refuses by itself.
+   */
   readOnly?: boolean;
 }
 
@@ -138,6 +141,18 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       .catch(() => undefined)
       .finally(() => setDetecting(false));
   }, []);
+
+  // The wallet can connect to Safe after this page has loaded, and Safe does not announce it.
+  const readOnly = account?.kind === "safe" && account.readOnly;
+  useEffect(() => {
+    if (!readOnly) return;
+    const timer = setInterval(() => {
+      loadSafe()
+        .then((safe) => safe && !safe.readOnly && setAccount(safe))
+        .catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [readOnly]);
 
   useEffect(() => {
     // Browser wallets do not belong inside the Safe frame.

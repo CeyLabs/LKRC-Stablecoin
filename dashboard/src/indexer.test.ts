@@ -148,3 +148,17 @@ test("finds a start block when block times are uneven", async () => {
   }
   assert.ok(requests < 300, `${requests} requests`);
 });
+
+test("waits when the RPC asks it to slow down, without shrinking the range", async () => {
+  const { client, requests } = chain({ latest: 30_000n, maxRange: 2_000n });
+  const { getLogs } = client;
+  let calls = 0;
+  client.getLogs = (async (args: Parameters<typeof getLogs>[0]) => {
+    if (++calls % 4 === 0) throw new Error("request failed", { cause: { status: 429 } });
+    return getLogs(args);
+  }) as typeof getLogs;
+  const index = await scan({ client, token, spender, deployedAfter, storage: memory(), retryDelay: 1 });
+  assert.equal(index.complete, true);
+  assert.deepEqual(index.whitelist, [alice]);
+  assert.ok(requests.every(([from, to]) => to - from + 1n >= 950n || to === 29_000n));
+});

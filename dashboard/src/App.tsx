@@ -136,6 +136,14 @@ function RoleHint() {
   const { net } = useData();
   const { account } = useWallet();
   const { data } = useAccountState(account?.address);
+  if (account?.readOnly) {
+    return (
+      <p className="note">
+        Safe says the wallet connected to it is not an owner of this Safe, so it may refuse to send what you do here.
+        Connect an owner's wallet in Safe.
+      </p>
+    );
+  }
   if (account?.kind !== "browser" || !data || data.tokenRoles.length + data.spenderRoles.length > 0) return null;
   return (
     <p className="note">

@@ -212,16 +212,31 @@ interface ScanOptions {
   deployedAfter: number;
   storage: Pick<Storage, "getItem" | "setItem">;
   onProgress?: (fraction: number) => void;
+  /** First wait after the RPC asks to slow down, in milliseconds. It doubles each time. */
+  retryDelay?: number;
 }
 
 /** Blocks this close to the tip may still be reorganised, so they are read again every time. */
 const UNSETTLED_BLOCKS = 1000n;
+/** Base's documentation asks for ranges below 2,000 blocks. Other RPCs allow more, so it is tried. */
+const START_RANGE = 1_900n;
 const MAX_RANGE = 10_000n;
 const MIN_RANGE = 100n;
-const PARALLEL = 4;
+const PARALLEL = 3;
+const RATE_LIMIT_RETRIES = 5;
+
+/** Whether an RPC refused because of too many requests, and not because of what was asked. */
+function isRateLimit(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current && depth < 12; depth++) {
+    const { status, message, cause } = current as { status?: number; message?: string; cause?: unknown };
+    if (status === 429 || /rate limit|too many requests/i.test(message ?? "")) return true;
+    current = cause;
+  }
+  return false;
+}
 
 export async function scan(options: ScanOptions): Promise<Snapshot> {
-  const { client, token, spender, storage, onProgress } = options;
+  const { client, token, spender, storage, onProgress, retryDelay = 1000 } = options;
   const chainId = await client.getChainId();
   const key = `lkrc-index-v1:${chainId}:${token}:${spender}`;
   const latest = await client.getBlockNumber({ cacheTime: 0 });
@@ -234,7 +249,9 @@ export async function scan(options: ScanOptions): Promise<Snapshot> {
   }
 
   const first = BigInt(index.nextBlock);
-  let range = MAX_RANGE;
+  let range = START_RANGE;
+  let largest = MAX_RANGE;
+  let rateLimited = 0;
 
   const read = async (from: bigint, to: bigint): Promise<RawLog[]> => {
     const logs = await client.getLogs({ address: [token, spender], fromBlock: from, toBlock: to });
@@ -254,12 +271,21 @@ export async function scan(options: ScanOptions): Promise<Snapshot> {
       try {
         results = await Promise.all(parts.map(([start, stop]) => read(start, stop)));
       } catch (error) {
+        if (isRateLimit(error)) {
+          if (++rateLimited > RATE_LIMIT_RETRIES) throw error;
+          await new Promise((resolve) => setTimeout(resolve, retryDelay * 2 ** (rateLimited - 1)));
+          continue;
+        }
         // RPCs cap the block range or the number of results, each with its own error.
         if (range <= MIN_RANGE) throw error;
-        range = range / 4n > MIN_RANGE ? range / 4n : MIN_RANGE;
+        range = range / 2n > MIN_RANGE ? range / 2n : MIN_RANGE;
+        largest = range;
+        rateLimited = 0;
         continue;
       }
       from = parts.at(-1)![1] + 1n;
+      rateLimited = 0;
+      range = range * 2n < largest ? range * 2n : largest;
       current = { ...applyLogs(current, results.flat(), token), nextBlock: String(from) };
       if (save) store(storage, key, current);
       if (latest > first) onProgress?.(Number(from - first) / Number(latest - first + 1n));

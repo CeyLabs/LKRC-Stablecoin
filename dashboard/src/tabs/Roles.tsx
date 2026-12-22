@@ -102,7 +102,7 @@ export function AdminCard({ contract }: { contract: Contract }) {
   if (!info) return null;
   const { admin, delay, pending } = info;
   const isPending = pending.acceptAfter !== 0;
-  const isNewAdmin = isPending && account?.address === pending.newAdmin && !account.readOnly;
+  const isNewAdmin = isPending && account?.address === pending.newAdmin;
 
   const begin = () => {
     if (!allowed || !next) return;

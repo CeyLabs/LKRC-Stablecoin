@@ -113,7 +113,8 @@ export function DataProvider({ net, children }: { net: Network; children: ReactN
         state: state.data,
         stateError: state.error,
         index: index.data,
-        indexError: index.error,
+        // Also while it is being retried, so that a failing RPC shows at once.
+        indexError: index.error ?? index.failureReason,
         progress,
         refresh: () => queries.invalidateQueries({ queryKey: [id] }),
       }}

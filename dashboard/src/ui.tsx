@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import type { Address } from "viem";
 import { ROLES, type RoleName } from "./contracts.ts";
 import { useAccountState, useData } from "./data.tsx";
+import { explainError } from "./errors.ts";
 import { parseAddress, parseAmount, shortAddress } from "./format.ts";
 import { holdersOf } from "./indexer.ts";
 import { explorerLink } from "./networks.ts";
@@ -125,10 +126,14 @@ const NOT_A: Record<RoleName, string> = {
 export function usePermission(role: RoleName, contract: "token" | "spender" = "token") {
   const { index } = useData();
   const { account } = useWallet();
-  const { data } = useAccountState(account?.address);
+  const { data, failureReason } = useAccountState(account?.address);
   const held = contract === "token" ? data?.tokenRoles : data?.spenderRoles;
-  if (!data) return { allowed: false, reason: "Checking this account's roles…" };
-  if (account?.readOnly) return { allowed: false, reason: "You're not an owner of this Safe, so you can only look." };
+  if (!data) {
+    const reason = failureReason
+      ? "This account's roles could not be read, because the network did not answer. Trying again."
+      : "Checking this account's roles…";
+    return { allowed: false, reason };
+  }
   if (held?.includes(role)) return { allowed: true };
 
   const who = account?.kind === "safe" ? "This Safe is not" : "You're not";
@@ -236,7 +241,8 @@ export function AddressTable({
 export function IndexGate({ children }: { children: ReactNode }) {
   const { index, indexError, progress } = useData();
   if (index) return children;
-  if (indexError)
-    return <p className="note">The lists could not be loaded, because the RPC did not return the events.</p>;
+  if (indexError) {
+    return <p className="note">The history could not be read yet. Trying again. {explainError(indexError)}</p>;
+  }
   return <p className="muted">Reading the contracts' history… {Math.round(progress * 100)}%</p>;
 }
