@@ -36,23 +36,28 @@ LKRC links Sri Lankan banking with public blockchains. It gives businesses and u
 5. **Redemption**: to redeem, tokens are returned to a minter and burned, and the LKR is paid out from the reserves.
 
 ```mermaid
+%%{init: {"theme": "base", "fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "themeVariables": {"fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "15px", "primaryColor": "#EAF1FB", "primaryBorderColor": "#1D4E89", "primaryTextColor": "#0B2545", "secondaryColor": "#F1F5F9", "tertiaryColor": "#FFFFFF", "lineColor": "#64748B", "textColor": "#0B2545", "edgeLabelBackground": "#FFFFFF", "clusterBkg": "#F8FAFC", "clusterBorder": "#CBD5E1", "actorBkg": "#0B2545", "actorBorder": "#0B2545", "actorTextColor": "#FFFFFF", "actorLineColor": "#94A3B8", "signalColor": "#475569", "signalTextColor": "#0B2545", "labelBoxBkgColor": "#EAF1FB", "labelBoxBorderColor": "#1D4E89", "labelTextColor": "#0B2545", "loopTextColor": "#0B2545", "noteBkgColor": "#FFF7E6", "noteBorderColor": "#D4A017", "noteTextColor": "#0B2545", "activationBkgColor": "#EAF1FB", "sequenceNumberColor": "#FFFFFF"}, "sequence": {"mirrorActors": false, "actorMargin": 70, "width": 180, "height": 56, "boxMargin": 12, "messageMargin": 42, "noteMargin": 12, "wrap": true, "useMaxWidth": true}}}%%
 sequenceDiagram
     autonumber
     participant M as Merchant
-    participant B as LKR reserve account
-    participant I as Issuer operations
+    participant B as LKR reserve<br/>account
+    participant I as Issuer<br/>operations
     participant T as LKRC token
+    rect rgb(248, 250, 252)
     Note over M,T: Issuance
     M->>B: Deposit LKR
     B-->>I: Deposit confirmed
-    I->>T: mint(merchant, amount) by a minter
-    Note over T: Checks pause, lists and allowance
+    I->>T: mint(merchant, amount)
+    Note over I,T: Token checks pause, lists and minter allowance
     T-->>M: LKRC credited
+    end
+    rect rgb(248, 250, 252)
     Note over M,T: Redemption
     M->>T: transfer(minter, amount)
     I->>T: burn(amount)
     I->>B: Release LKR
     B-->>M: LKR paid out
+    end
 ```
 
 ## Smart Contract Design
@@ -60,33 +65,40 @@ sequenceDiagram
 LKRC is made of three contracts. The token and the spender each sit behind their own upgradeable proxy, and the timelock controls upgrades to both.
 
 ```mermaid
-graph TD
-    subgraph Gov["Governance (multisigs)"]
-        Admin["Admin"]
-        Ops["Master minter, pauser, compliance"]
-    end
-    TL["LKRCTimelock (24h delay)"]
-    Minter["Minters"]
-    subgraph Contracts["On chain"]
-        Token["LKRC token"]
-        Spender["LKRCSpender"]
-    end
-    subgraph Users["Users and services"]
-        Holder["Token holders"]
-        Relayer["Relayer"]
-        Backend["Payments backend"]
-    end
+%%{init: {"theme": "base", "fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "themeVariables": {"fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "15px", "primaryColor": "#EAF1FB", "primaryBorderColor": "#1D4E89", "primaryTextColor": "#0B2545", "secondaryColor": "#F1F5F9", "tertiaryColor": "#FFFFFF", "lineColor": "#64748B", "textColor": "#0B2545", "edgeLabelBackground": "#FFFFFF", "clusterBkg": "#F8FAFC", "clusterBorder": "#CBD5E1", "actorBkg": "#0B2545", "actorBorder": "#0B2545", "actorTextColor": "#FFFFFF", "actorLineColor": "#94A3B8", "signalColor": "#475569", "signalTextColor": "#0B2545", "labelBoxBkgColor": "#EAF1FB", "labelBoxBorderColor": "#1D4E89", "labelTextColor": "#0B2545", "loopTextColor": "#0B2545", "noteBkgColor": "#FFF7E6", "noteBorderColor": "#D4A017", "noteTextColor": "#0B2545", "activationBkgColor": "#EAF1FB", "sequenceNumberColor": "#FFFFFF"}, "flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 55, "padding": 14, "wrappingWidth": 320, "htmlLabels": true, "useMaxWidth": true}}}%%
+flowchart LR
+    Gov["<b>Governance multisigs</b><br/>Admin · Master minter<br/>Pauser · Compliance"]
+    Backend["Payments backend"]
+    Holder["Token holders"]
+    Relayer["Relayer"]
+    TL["<b>LKRCTimelock</b><br/>24h upgrade delay"]
+    Minter["<b>Minters</b><br/>capped allowances"]
+    Spender["<b>LKRCSpender</b><br/>delegated payments"]
+    Token["<b>LKRC token</b><br/>ERC-20 on Base"]
 
-    Admin -->|"proposes upgrades"| TL
-    TL -->|"upgrades after delay"| Contracts
-    Admin -->|"roles, settings"| Contracts
-    Ops -->|"allowances"| Minter
-    Ops -->|"pause, blacklist, whitelist"| Contracts
-    Minter -->|"mint, burn"| Token
-    Spender -->|"transferFrom"| Token
-    Holder -->|"transfer, approve, delegate"| Contracts
-    Relayer -->|"signed permits and payments"| Contracts
+    Gov -->|"proposes upgrades"| TL
+    Gov -->|"sets allowances"| Minter
+    Gov -->|"roles · pause · lists"| Token
+    TL -->|"upgrades"| Spender
+    TL -->|"upgrades"| Token
+    Minter -->|"mint · burn"| Token
     Backend -->|"spend"| Spender
+    Holder -->|"delegate"| Spender
+    Holder -->|"transfer · approve"| Token
+    Relayer -->|"signed permits and payments"| Token
+    Spender -->|"transferFrom"| Token
+
+    classDef gov fill:#0B2545,stroke:#0B2545,color:#FFFFFF
+    classDef chain fill:#EAF1FB,stroke:#1D4E89,stroke-width:2px,color:#0B2545
+    classDef actor fill:#FFFFFF,stroke:#94A3B8,color:#0B2545
+    classDef lock fill:#FFF7E6,stroke:#D4A017,stroke-width:2px,color:#0B2545
+    classDef check fill:#FFFFFF,stroke:#1D4E89,color:#0B2545
+    classDef bad fill:#FDF0EF,stroke:#C0392B,color:#7B241C,font-size:13px
+    classDef good fill:#E8F5EE,stroke:#1E8449,stroke-width:2px,color:#145A32
+    class Gov gov
+    class Spender,Token chain
+    class Backend,Holder,Relayer,Minter actor
+    class TL lock
 ```
 
 ### LKRC token
@@ -108,21 +120,41 @@ graph TD
 Every delegated payment has to pass each of these checks, so the holder's own allowance is always the hard ceiling:
 
 ```mermaid
-flowchart TD
-    A["Backend calls spend(id, holder, to, amount)"] --> B{"Spender paused?"}
-    B -->|Yes| X["Rejected"]
-    B -->|No| C{"Delegation active, not revoked or expired?"}
-    C -->|No| X
-    C -->|Yes| D{"Right executor and payee?"}
-    D -->|No| X
-    D -->|Yes| E{"Within per-payment and per-window caps?"}
-    E -->|No| X
-    E -->|Yes| F{"If platform-managed: within the executor limit?"}
-    F -->|No| X
-    F -->|Yes| G["Token transferFrom(holder, to, amount)"]
-    G --> H{"Holder allowance, pause, blacklist, whitelist OK?"}
-    H -->|No| X
-    H -->|Yes| OK["Payment made"]
+%%{init: {"theme": "base", "fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "themeVariables": {"fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "15px", "primaryColor": "#EAF1FB", "primaryBorderColor": "#1D4E89", "primaryTextColor": "#0B2545", "secondaryColor": "#F1F5F9", "tertiaryColor": "#FFFFFF", "lineColor": "#64748B", "textColor": "#0B2545", "edgeLabelBackground": "#FFFFFF", "clusterBkg": "#F8FAFC", "clusterBorder": "#CBD5E1", "actorBkg": "#0B2545", "actorBorder": "#0B2545", "actorTextColor": "#FFFFFF", "actorLineColor": "#94A3B8", "signalColor": "#475569", "signalTextColor": "#0B2545", "labelBoxBkgColor": "#EAF1FB", "labelBoxBorderColor": "#1D4E89", "labelTextColor": "#0B2545", "loopTextColor": "#0B2545", "noteBkgColor": "#FFF7E6", "noteBorderColor": "#D4A017", "noteTextColor": "#0B2545", "activationBkgColor": "#EAF1FB", "sequenceNumberColor": "#FFFFFF"}, "flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 55, "padding": 14, "wrappingWidth": 320, "htmlLabels": true, "useMaxWidth": true}}}%%
+flowchart TB
+    S(["Backend calls <b>spend</b>"])
+    C1["<b>1</b> · Spender not paused<br/><i>else EnforcedPause</i>"]
+    S --> C1
+    C2["<b>2</b> · Delegation exists, owner matches,<br/>not revoked<br/><i>else DelegationNotFound · OwnerMismatch · DelegationIsRevoked</i>"]
+    C1 --> C2
+    C3["<b>3</b> · Caller is the executor<br/>and not blacklisted<br/><i>else NotExecutor · CallerBlacklisted</i>"]
+    C2 --> C3
+    C4["<b>4</b> · Not expired, payee allowed<br/><i>else DelegationExpired · PayeeNotAllowed</i>"]
+    C3 --> C4
+    C5["<b>5</b> · Within per-payment cap<br/><i>else PerSpendLimitExceeded</i>"]
+    C4 --> C5
+    C6["<b>6</b> · Platform-managed only:<br/>within executor limit<br/><i>else ExecutorLimitExceeded</i>"]
+    C5 --> C6
+    C7["<b>7</b> · Within the window's cap<br/><i>else PeriodLimitExceeded</i>"]
+    C6 --> C7
+    C8["<b>8</b> · Token transferFrom:<br/>allowance, balance, token rules<br/><i>else a token error, such as AccountNotWhitelisted</i>"]
+    C7 --> C8
+    OK(["Payment made"])
+    C8 -->|"all checks pass"| OK
+    N["Any failed check reverts:<br/>nothing is charged"]
+    OK ~~~ N
+
+    classDef gov fill:#0B2545,stroke:#0B2545,color:#FFFFFF
+    classDef chain fill:#EAF1FB,stroke:#1D4E89,stroke-width:2px,color:#0B2545
+    classDef actor fill:#FFFFFF,stroke:#94A3B8,color:#0B2545
+    classDef lock fill:#FFF7E6,stroke:#D4A017,stroke-width:2px,color:#0B2545
+    classDef check fill:#FFFFFF,stroke:#1D4E89,color:#0B2545
+    classDef bad fill:#FDF0EF,stroke:#C0392B,color:#7B241C,font-size:13px
+    classDef good fill:#E8F5EE,stroke:#1E8449,stroke-width:2px,color:#145A32
+    class S actor
+    class C1,C2,C3,C4,C5,C6,C7,C8 check
+    class N bad
+    class OK good
 ```
 
 ### LKRCTimelock (upgrade delay)
@@ -130,19 +162,22 @@ flowchart TD
 - Every upgrade must be scheduled publicly and wait at least 24 hours before it can be carried out, and it can be cancelled during that time.
 
 ```mermaid
+%%{init: {"theme": "base", "fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "themeVariables": {"fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "15px", "primaryColor": "#EAF1FB", "primaryBorderColor": "#1D4E89", "primaryTextColor": "#0B2545", "secondaryColor": "#F1F5F9", "tertiaryColor": "#FFFFFF", "lineColor": "#64748B", "textColor": "#0B2545", "edgeLabelBackground": "#FFFFFF", "clusterBkg": "#F8FAFC", "clusterBorder": "#CBD5E1", "actorBkg": "#0B2545", "actorBorder": "#0B2545", "actorTextColor": "#FFFFFF", "actorLineColor": "#94A3B8", "signalColor": "#475569", "signalTextColor": "#0B2545", "labelBoxBkgColor": "#EAF1FB", "labelBoxBorderColor": "#1D4E89", "labelTextColor": "#0B2545", "loopTextColor": "#0B2545", "noteBkgColor": "#FFF7E6", "noteBorderColor": "#D4A017", "noteTextColor": "#0B2545", "activationBkgColor": "#EAF1FB", "sequenceNumberColor": "#FFFFFF"}, "sequence": {"mirrorActors": false, "actorMargin": 70, "width": 180, "height": 56, "boxMargin": 12, "messageMargin": 42, "noteMargin": 12, "wrap": true, "useMaxWidth": true}}}%%
 sequenceDiagram
-    participant S as Admin multisig (proposer)
+    participant S as Admin multisig<br/>(proposer)
     participant TL as LKRCTimelock
-    participant P as Token or spender proxy
-    participant U as Holders and public
+    participant P as Token or<br/>Spender proxy
+    participant U as Holders<br/>and public
+    rect rgb(248, 250, 252)
     S->>TL: schedule(upgrade)
     TL-->>U: Upgrade visible on chain
-    Note over TL: Waits at least 24 hours
+    Note over S,TL: Waits at least 24 hours, can be cancelled
     alt Problem found
         S->>TL: cancel(upgrade)
     else Delay passed
-        TL->>P: upgradeToAndCall(new implementation)
-        Note over P: Balances and settings kept
+        TL->>P: Upgrade to new version
+        Note over P,U: Balances and settings kept
+    end
     end
 ```
 
