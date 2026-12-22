@@ -72,7 +72,6 @@ function Page({ usable, onSelect }: { usable: Network[]; onSelect(chainId: numbe
   return (
     <>
       <header className="top">
-        <img src="./logo.svg" alt="" width={32} height={32} />
         <h1>LKRC Dashboard</h1>
         <select aria-label="Network" value={net.chain.id} onChange={(event) => onSelect(Number(event.target.value))}>
           {usable.map(({ chain, label }) => (
@@ -160,7 +159,7 @@ function Connection() {
       <div>
         {net.safePrefix && (
           <a className="option" href={safeAppLink(net)}>
-            <img src="./logo.svg" alt="" width={20} height={20} /> Open in Safe
+            Open in Safe
           </a>
         )}
         {wallets.map((wallet) => (

@@ -38,6 +38,10 @@ Each change is then proposed to the Safe's queue, and it takes effect once enoug
 
 For a quick try without hosting, run `npm run dev` and add `http://localhost:5180` as the custom app. The browser may ask to allow Safe to reach your local network.
 
+## Branding
+
+The look is neutral until LKRC's branding is final. Safe will not add an app without an icon, so `public/icon.svg` is a plain grey square. Replace it, and the colours at the top of `src/styles.css`, when there is a brand.
+
 ## Host it
 
 Any static host works. [`vercel.json`](vercel.json) has the two headers that matter, for Vercel with `dashboard` as the root directory (turn on "Include files outside the root directory", since the build reads `../deployments`). On another host, set the same ones:

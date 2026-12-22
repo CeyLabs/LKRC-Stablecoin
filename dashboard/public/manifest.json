@@ -1,6 +1,6 @@
 {
   "name": "LKRC Dashboard",
   "description": "Mint LKRC and manage its minters, whitelist, blacklist and roles.",
-  "iconPath": "logo.svg",
-  "icons": [{ "src": "logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "iconPath": "icon.svg",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }
